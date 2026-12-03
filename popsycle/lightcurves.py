@@ -887,7 +887,6 @@ def get_bsbl_lightcurve_parameters(events, companions, comp_idx_L, comp_idx_S, f
                      'omegaS_pri': omegaS, 'big_omegaS_sec': big_omegaS, 'iS': iS, 'eS': eS, 'tpS': tpS, 'aS': aS,
                      'dmag_Lp_Ls': dmag_Lp_Ls, 'mSp': mass_source_p, 'mSs': mass_source_s}
     
-
     return parameter_dict, obj_id_L, obj_id_S, model_name
 
 def get_bagle_model_name_and_params(event, companions, filter_dict, red_law):

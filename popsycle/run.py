@@ -360,7 +360,7 @@ def generate_popsycle_config_file(radius_cut=2, obs_time=1000,
             print("Warning: BH_kick_speed_mean will be overridden by SynthPop configuration")
         if "NS_kick_speed_mean" is not None:
             print("Warning: NS_kick_speed_mean will be overridden by SynthPop configuration")
-        if "red_law" in not None:
+        if "red_law" is not None:
             print("Warning: red_law will be overridden by SynthPop configuration")
         red_law = "Damineli16"
         if "multiplicity" != 'None':
