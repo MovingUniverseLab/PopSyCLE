@@ -354,16 +354,16 @@ def generate_popsycle_config_file(radius_cut=2, obs_time=1000,
         raise Exception(f'multiplicity must be in {multiplicity_list.keys()}')
 
     if galactic_model == "synthpop":
-        if "IFMR" is not None:
+        if IFMR is not None:
             print("Warning: IFMR will be overridden by SynthPop configuration")
-        if "BH_kick_speed_mean" is not None:
+        if BH_kick_speed_mean is not None:
             print("Warning: BH_kick_speed_mean will be overridden by SynthPop configuration")
-        if "NS_kick_speed_mean" is not None:
+        if NS_kick_speed_mean is not None:
             print("Warning: NS_kick_speed_mean will be overridden by SynthPop configuration")
-        if "red_law" is not None:
+        if red_law is not None:
             print("Warning: red_law will be overridden by SynthPop configuration")
         red_law = "Damineli16"
-        if "multiplicity" != 'None':
+        if multiplicity != 'None':
             print("Warning: multiplicity will be overridden by SynthPop configuration")
         n_proc = kwargs.get("n_proc", 1)
         synthpop_dict = kwargs.get("synthpop_dict", {})
