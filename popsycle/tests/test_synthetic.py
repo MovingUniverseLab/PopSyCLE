@@ -28,6 +28,25 @@ masyr_to_degday = 1.0 * (1.0e-3 / 3600.0) * (1.0 / 365.25)
 kms_to_kpcday = 1.0 * (3.086 * 10 ** 16) ** -1 * 86400.0
 au_to_kpc = 4.848 * 10 ** -9
 
+def test_make_label_file_round_trip(tmp_path):
+    catalog = tmp_path / 'catalog'
+    star_dtype = [('rem_id', 'i4')]
+    with h5py.File(catalog.with_suffix('.h5'), 'w') as h5:
+        h5['long_bin_edges'] = [0.0, 1.0, 2.0]
+        h5['lat_bin_edges'] = [-1.0, 0.0]
+        h5['l0b0'] = np.array([(0,), (0,), (101,), (102,), (103,)], dtype=star_dtype)
+        h5['l1b0'] = np.empty(0, dtype=star_dtype)
+
+    synthetic.make_label_file(str(catalog))
+
+    labels = Table.read(tmp_path / 'catalog_label.fits')
+    assert list(labels['file_name']) == ['l0b0', 'l1b0']
+    assert list(labels['objects']) == [5, 0]
+    assert list(labels['N_stars']) == [2, 0]
+    for column in ('N_WD', 'N_NS', 'N_BH'):
+        assert list(labels[column]) == [1, 0]
+
+
 # Define some fixtures for each stage of synthetic analysis.
 def galaxia():
     seed = 10
