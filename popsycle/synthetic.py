@@ -53,8 +53,11 @@ from popsycle import binary_utils, phot_utils, lightcurves
 from astropy.io import fits
 from astropy.coordinates import solar_system_ephemeris
 from warnings import warn, filterwarnings
-import synthpop
-from synthpop.synthpop_utils.synthpop_logging import logger
+try:
+    import synthpop
+except Exception as e:
+    print(e)
+    print("Failed to import SynthPop. Functionality will be limited.")
 import pdb
 
 from astropy.io.fits.verify import VerifyWarning
@@ -689,7 +692,7 @@ def process_location_popsycle(
         
                 _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, popsycle_dataset, output_root)
 
-        logger.info(f"PopSyCLE formatted output saved in {output_root}.h5")
+        print(f"PopSyCLE formatted output saved in {output_root}.h5")
 
         return
 
@@ -855,7 +858,7 @@ def process_location_popsycle_parallel(
                 params_file.write(f"seed {model.parms.random_seed}\n")
                 params_file.write(lines)
 
-        logger.info(f"PopSyCLE formatted output saved in {output_root}.h5")
+        print(f"PopSyCLE formatted output saved in {output_root}.h5")
 
         return
 
