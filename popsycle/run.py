@@ -24,7 +24,11 @@ from popsycle.synthetic import _check_refine_binary_events
 from popsycle.synthetic import multiplicity_list
 from popsycle import binary_utils
 from popsycle import phot_utils
-import synthpop
+try:
+    import synthpop
+except Exception as e:
+    print(e)
+    print("Failed to import SynthPop. Functionality will be limited.")
 
 
 def _return_filename_dict(output_root, filter_dict, red_law = None, multiplicity = None):
