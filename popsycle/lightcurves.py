@@ -720,10 +720,12 @@ def get_bspl_lightcurve_parameters(events, companions, comp_idx_S, filter_dict, 
             f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
             
             mag_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_S]
+            if np.ma.is_masked(mag_sec):
+                mag_sec = np.nan
             if '%s_%s_S' % (photometric_system, filter_name) in event:
                 mag_src_sec_tmp = synthetic.calc_app_mag(event['rad_S'], mag_sec, event['exbv_S'], f_i)
             else:
-                mag_src_sec_tmp = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_S]
+                mag_src_sec_tmp = mag_sec
             mag_src_sec += [mag_src_sec_tmp]
             mag_src_pri += [binary_utils.subtract_magnitudes(
                 event['%s_%s_app_S' % (photometric_system, filter_name)], mag_src_sec_tmp)]
@@ -846,10 +848,12 @@ def get_bsbl_lightcurve_parameters(events, companions, comp_idx_L, comp_idx_S, f
             f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
             
             mag_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_S]
+            if np.ma.is_masked(mag_sec):
+                mag_sec = np.nan
             if '%s_%s_S' % (photometric_system, filter_name) in event:
                 mag_src_sec_tmp = synthetic.calc_app_mag(event['rad_S'], mag_sec, event['exbv_S'], f_i)
             else:
-                mag_src_sec_tmp = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_S]
+                mag_src_sec_tmp = mag_sec
             mag_src_sec += [mag_src_sec_tmp]
             mag_src_pri += [binary_utils.subtract_magnitudes(
                 event['%s_%s_app_S' % (photometric_system, filter_name)], mag_src_sec_tmp)]
