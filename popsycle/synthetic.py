@@ -6482,6 +6482,8 @@ def refine_binary_events(events, companions, filter_dict,
     if multi_proc:
         pool = Pool(n_proc)
     
+    comp_table['obj_id_L'] = comp_table['obj_id_L'].astype(int)
+    comp_table['obj_id_S'] = comp_table['obj_id_S'].astype(int)
     grouped_comps = comp_table.group_by(['obj_id_L', 'obj_id_S'])
     
     event_table_df = event_table.to_pandas().set_index(['obj_id_L', 'obj_id_S'])
