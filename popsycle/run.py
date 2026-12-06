@@ -1581,6 +1581,9 @@ def main():
                           help='Controls multi processing for refine binary events '
                           'even if n-cores=1',
                           default=True)
+    optional.add_argument('--zip-phot', type=bool,
+                          help='Zip the saved binary light curves',
+                          default=False)
     optional.add_argument('--seed', type=int,
                           help='Set a seed for all PopSyCLE functions with '
                                'randomness, which are running Galaxia and '
