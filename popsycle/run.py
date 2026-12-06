@@ -562,6 +562,7 @@ def generate_slurm_script(slurm_config_filename, popsycle_config_filename,
                           multi_proc_refine_events = True,
                           n_cores_refine_binary_events = 1,
                           multi_proc_refine_binary_events = True,
+                          zip_phot=False,
                           jobname='default',
                           seed=None, overwrite=False, submitFlag=True,
                           returnJobID=True, dependencyJobID=None,
@@ -671,6 +672,10 @@ def generate_slurm_script(slurm_config_filename, popsycle_config_filename,
         instead there is just a for-loop to generate and analyze the lightcurves.
         If multi_proc == False, n_proc must = 1.
         Default is True.
+
+    zip_phot : bool, optional
+        zip light curves generated in refine_binary_events
+        Default is False.
 
     skip_galaxia : bool, optional
         If True, pipeline will not run Galaxia and assume that the
@@ -1024,6 +1029,7 @@ exit $exitcode
     if not skip_refine_binary_events:
         optional_cmds += '--n-cores-refine-binary-events={} '.format(n_cores_refine_binary_events)
         optional_cmds += '--multi-proc-refine-binary-events={} '.format(multi_proc_refine_binary_events)
+        optional_cmds += '--zip-phot={} '.format(zip_phot)
 
     if overwrite:
         optional_cmds += '--overwrite '
@@ -1181,6 +1187,7 @@ def run(output_root='root0',
         multi_proc_refine_events=True,
         n_cores_refine_binary_events=1,
         multi_proc_refine_binary_events=True,
+        zip_phot=False,
         verbose=0,
         seed=None,
         overwrite=False,
@@ -1351,7 +1358,8 @@ def run(output_root='root0',
                                     n_proc=n_cores_refine_binary_events,
                                     overwrite=overwrite,
                                     output_file='default', save_phot=True,
-                                    phot_dir=phot_dir, multi_proc=multi_proc_refine_binary_events)
+                                    phot_dir=phot_dir, multi_proc=multi_proc_refine_binary_events,
+                                    zip_phot=zip_phot)
 
     if not skip_galaxia:
         galactic_model_code = "galaxia"
@@ -1504,9 +1512,11 @@ def run(output_root='root0',
                                        filter_dict=popsycle_config['filter_dict'],
                                        n_proc=n_cores_refine_binary_events,
                                        overwrite=overwrite,
-                                       output_file='default', save_phot=True,
+                                       output_file='default', 
+                                       save_phot=True,
                                        phot_dir=phot_dir,
-                                       multi_proc=multi_proc_refine_binary_events)
+                                       multi_proc=multi_proc_refine_binary_events,
+                                       zip_phot=zip_phot)
 
     t1 = time.time()
     print('run.py runtime : {0:f} s'.format(t1 - t0))
@@ -1622,6 +1632,7 @@ def main():
         multi_proc_refine_events=args.multi_proc_refine_events,
         n_cores_refine_binary_events=args.n_cores_refine_binary_events,
         multi_proc_refine_binary_events=args.multi_proc_refine_binary_events,
+        zip_phot=args.zip_phot,
         seed=args.seed,
         overwrite=args.overwrite,
         skip_galaxia=args.skip_galaxia,

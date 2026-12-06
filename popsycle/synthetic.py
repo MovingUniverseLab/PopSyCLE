@@ -6237,7 +6237,8 @@ def _add_multiples_parameters(companion_table, event_table):
 def _check_refine_binary_events(events, companions,
                                 filter_dict,
                                 overwrite, output_file,
-                                save_phot, phot_dir, n_proc, multi_proc):
+                                save_phot, phot_dir, n_proc, multi_proc,
+                                zip_phot):
     """
     Checks that the inputs of refine_binary_events are valid
 
@@ -6281,6 +6282,9 @@ def _check_refine_binary_events(events, companions,
         Even if n_proc = 1, a pool is still created. If multi_proc = False,
         instead there is just a for-loop to generate and analyze the lightcurves.
         If multi_proc == False, n_proc must = 1.
+            
+    zip_phot : bool
+        If set to True, zips the saved photometry
     """
 
     if not isinstance(events, str):
@@ -6305,6 +6309,9 @@ def _check_refine_binary_events(events, companions,
         
     if not isinstance(save_phot, bool):
         raise Exception('save_phot (%s) must be a boolean.' % str(save_phot))
+        
+    if not isinstance(zip_phot, bool):
+        raise Exception('zip_phot (%s) must be a boolean.' % str(save_phot))
         
     if not isinstance(phot_dir, str):
         if not isinstance(phot_dir, type(None)):
@@ -6346,7 +6353,8 @@ def refine_binary_events(events, companions, filter_dict,
                          red_law = 'Damineli16',
                          overwrite = False, output_file = 'default',
                          save_phot = False, phot_dir = None,
-                         n_proc = 1, multi_proc = True):
+                         n_proc = 1, multi_proc = True,
+                         zip_phot=False):
     """
     Takes the output Astropy table from refine_events 
     (both primaries and companions) and from that calculates 
@@ -6428,7 +6436,8 @@ def refine_binary_events(events, companions, filter_dict,
     _check_refine_binary_events(events, companions, 
                          filter_dict,
                          overwrite, output_file,
-                         save_phot, phot_dir, n_proc, multi_proc)
+                         save_phot, phot_dir, n_proc, multi_proc,
+                         zip_phot)
         
 
     event_table = Table.read(events)
@@ -6605,7 +6614,17 @@ def refine_binary_events(events, companions, filter_dict,
      
     line14 = '\n'
     if save_phot == True:
-        line14 = phot_dir + ' : directiory of photometry'
+        if not zip_phot:
+            line14 = phot_dir + ' : directiory of photometry'
+        else:
+            try:
+                subprocess.run(f"tar -czvf {phot_dir}.tar.gz -C {phot_dir} . && rm -rf {phot_dir}",
+                           shell=True)
+                line14 = phot_dir + '.tar.gz : zip of photometry directory'
+                print("gzipped light curves")
+            except:
+                print("FAILED TO ZIP bin_phot directory")
+                line14 = phot_dir + ' : directiory of photometry'
        
     
     with open(log_name, 'w') as out:
@@ -6674,7 +6693,6 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
               arameters are used for the lightcurve table. These will all be saved in
               a separate lightcurve_table.
     """
-    
     multi_L = event_table_row[0]['isMultiple_L']
     multi_S = event_table_row[0]['isMultiple_S']
     if multi_L == 1 and multi_S == 1:
