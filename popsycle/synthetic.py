@@ -6443,6 +6443,12 @@ def refine_binary_events(events, companions, filter_dict,
     event_table = Table.read(events)
     comp_table = Table.read(companions)
 
+    # Set a maximum eccentricity to prevent BAGLE errors
+    e_max = 0.99999
+    if np.any(comp_table['e']>e_max):
+        print("compaion_table has at least 1 e>0.99999, applying ceiling to prevent BAGLE errors")
+        comp_table['e'] = np.minimum(comp_table['e'], e_max)
+
     comp_table['companion_idx'] = np.arange(len(comp_table))
 
     if 'm_ukirt_H' in comp_table.columns:
@@ -6456,20 +6462,12 @@ def refine_binary_events(events, companions, filter_dict,
     
     event_table.add_column( Column(np.zeros(len(event_table), dtype=float), name='n_peaks') )
     event_table.add_column( Column(np.zeros(len(event_table), dtype=float), name='bin_delta_m') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='tE_sys') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='tE_primary') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='primary_t') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='avg_t') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='std_t') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='asymmetry') )
-    
-    event_table['bin_delta_m'][:] = np.nan
-    event_table['tE_sys'][:] = np.nan
-    event_table['tE_primary'][:] = np.nan
-    event_table['primary_t'][:] = np.nan
-    event_table['avg_t'][:] = np.nan
-    event_table['std_t'][:] = np.nan
-    event_table['asymmetry'][:] = np.nan
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='tE_sys') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='tE_primary') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='primary_t') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='avg_t') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='std_t') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='asymmetry') )
     
     lightcurve_table = Table(names=('obj_id_L', 'obj_id_S', 'companion_id_L', 'companion_id_S', 'class', 'n_peaks', 'bin_delta_m', 
                                      'tE_sys', 'tE_primary', 'primary_t', 'avg_t', 'std_t', 'asymmetry', 'mp_rows', 'used_lightcurve'),
@@ -6706,6 +6704,7 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
 
     event_table_row = event_table_row[0]
     obj_id_L, obj_id_S = event_table_row.name
+    #print('obj_ids',obj_id_L, obj_id_S)
     event_table_row = event_table_row.to_frame().T
     event_table_row['obj_id_L'] = obj_id_L
     event_table_row['obj_id_S'] = obj_id_S
