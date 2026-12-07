@@ -6525,7 +6525,6 @@ def refine_binary_events(events, companions, filter_dict,
                     # only lightcurves with highest delta m (if there were triples and
                     # multiple were simulated) go into event_table
                     if key != 'mp_rows' and key != 'used_lightcurve':
-                        print(key, result[0][key])
                         event_table_df.loc[obj_id_L_S, key] = result[0][key]
             
             try:
