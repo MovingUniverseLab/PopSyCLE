@@ -5296,7 +5296,6 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
     calc_events_log_file = input_root + '_calc_events.log'
     perform_pop_syn_log_file = input_root + '_perform_pop_syn.log'
 
-
     if galactic_model_code=='galaxia':
         for filename in [event_fits_file,
                          blend_fits_file,
@@ -5324,8 +5323,6 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
             event_tab.rename_column('ubv_{}_L'.format(ubv_filter), 'ubv_{}_L'.format(ubv_filter.upper()))
             blend_tab.rename_column('ubv_{}_N'.format(ubv_filter), 'ubv_{}_N'.format(ubv_filter.upper()))
             
-        
-
     # If photometric fields contain -99, convert to nan
     photometric_system = filter_dict.keys()
     filter_name = filter_dict.values()
@@ -5358,7 +5355,6 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
     try:
         with open(perform_pop_syn_log_file, 'r') as my_file:
             for num, line in enumerate(my_file):
-
                 if 'seed ' == line.split(',')[0]:
                     pps_seed = line.split(',')[1].replace('\n', '')
                     try:
@@ -5381,7 +5377,6 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
             pps_seed
         except NameError:
             pps_seed = np.nan
-            
 
     # Calculate time and separation at closest approach, add to table
     # NOTE: calc_closest_approach modifies the event table!
@@ -6523,13 +6518,15 @@ def refine_binary_events(events, companions, filter_dict,
         obj_id_L = grouped_comps.groups.keys[i][0]
         obj_id_S = grouped_comps.groups.keys[i][1]
         obj_id_L_S = (obj_id_L, obj_id_S)
+        print('saving info for', obj_id_L_S)
         for result in results[i]:
             if result[0]['used_lightcurve'] == 1:
                 for key in result_keys:
                     # only lightcurves with highest delta m (if there were triples and
                     # multiple were simulated) go into event_table
                     if key != 'mp_rows' and key != 'used_lightcurve':
-                        event_table_df[key].loc[obj_id_L_S] = result[0][key]
+                        print(key, result[0][key])
+                        event_table_df.loc[obj_id_L_S, key] = result[0][key]
             
             try:
                 lightcurve_table.add_row(result[1] | result[0])
