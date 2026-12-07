@@ -23,7 +23,7 @@ from astropy.table import Table, Column, MaskedColumn
 from astropy.table import vstack
 from spisea.imf import imf
 from spisea import synthetic, evolution, ifmr
-from spisea.imf.multiplicity import MultiplicityResolvedDK #, MultiplicityResolvedOffner2023
+from spisea.imf.multiplicity import MultiplicityResolvedDK, MultiplicityResolvedOffner2023
 from scipy.spatial import cKDTree
 import time
 import datetime
