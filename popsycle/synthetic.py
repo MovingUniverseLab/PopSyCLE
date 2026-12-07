@@ -5657,7 +5657,7 @@ def calc_closest_approach(event_tab, survey_duration, theta_frac=None):
         if 'sep_L' in event_tab.columns:
             print('accounting for seps')
             u0_lim += (event_tab['sep_L']+event_tab['sep_S'])/event_tab['theta_E']
-        good = u0<=u0_lim
+        good = np.abs(u0)<=u0_lim
         t0 = t0[good]
         u0 = u0[good]
         event_tab.remove_rows(~good)
