@@ -12,8 +12,9 @@ Including:
 import numpy as np
 import h5py
 import math
+import pickle
 from astropy import units
-from scipy.stats import maxwell
+from scipy.stats import maxwell, lognorm
 import astropy.coordinates as coord
 from astropy.coordinates.representation import UnitSphericalRepresentation
 from astropy.coordinates import SkyCoord  # High-level coordinates
@@ -21,8 +22,8 @@ from astropy.coordinates import Angle  # Angles
 from astropy.table import Table, Column, MaskedColumn
 from astropy.table import vstack
 from spisea.imf import imf
-from spisea import ifmr, synthetic, evolution
-from spisea.imf.multiplicity import MultiplicityResolvedDK
+from spisea import synthetic, evolution, ifmr
+from spisea.imf.multiplicity import MultiplicityResolvedDK, MultiplicityResolvedOffner2023
 from scipy.spatial import cKDTree
 import time
 import datetime
@@ -31,7 +32,7 @@ import subprocess
 import os
 from sklearn import neighbors
 import itertools
-from multiprocessing import Pool, Value, Lock
+from multiprocessing import Pool, Value, Lock, Manager
 import inspect
 import numpy.lib.recfunctions as rfn
 import copy
@@ -52,6 +53,12 @@ from popsycle import binary_utils, phot_utils, lightcurves
 from astropy.io import fits
 from astropy.coordinates import solar_system_ephemeris
 from warnings import warn, filterwarnings
+try:
+    import synthpop
+except Exception as e:
+    print(e)
+    print("Failed to import SynthPop. Functionality will be limited.")
+import pdb
 
 from astropy.io.fits.verify import VerifyWarning
 filterwarnings('ignore', category=VerifyWarning, append=True)
@@ -99,7 +106,11 @@ all_filt_list = ['ubv,U', 'ubv,B', 'ubv,V', 'ubv,I', 'ubv,R',
 # List of all supported multiplicity classes
 ##########
 multiplicity_list = {'None': None,
-                     'ResolvedDK': MultiplicityResolvedDK}
+                     'ResolvedDK': MultiplicityResolvedDK,
+                     'ResolvedOffner2023': MultiplicityResolvedOffner2023,
+                     'MultiplicityResolvedDK': MultiplicityResolvedDK,
+                     'MultiplicityResolvedOffner2023': MultiplicityResolvedOffner2023
+}
 
 ###########################################################################
 ############# Population synthesis and associated functions ###############
@@ -397,11 +408,614 @@ def run_galaxia(output_root, longitude, latitude, area,
                         empty_line, line12, dash_line, line13,
                         empty_line, line17, dash_line, line18])
 
+################################################
+############# Synthpop Framework ###############
+################################################
+
+def _check_run_synthpop(config_file, name_for_output="default", 
+                        l_deg: float = None, b_deg: float = None,
+                        field_shape: str = 'box',
+                        surveyArea: float = None,
+                        field_scale_unit: str = "deg"):
+    """
+    Check that the inputs to synthpop are valid
+
+    Parameters
+    -----------
+    config_file : str
+        Path to Synthpop configuration file
+
+    name_for_output : str
+        The thing you want the output files to be named
+        Examples:
+           'myout'
+           '/some/path/to/myout'
+           '../back/to/some/path/myout'
+
+    l_deg : float
+        Galactic longitude in degrees
+
+    b_deg : float
+        Galactic latitude in degrees
+
+    field_shape : str
+        Shape of the field: may be 'circle' or 'box'
+
+    surveyArea : float
+        Area of the field in field scale unit
+
+    field_scale_unit : str
+        Unit for field scale
+
+    """
+
+    # Check the config_file for correct type and existence
+    if not isinstance(config_file, str):
+        raise Exception('config_file (%s) must be a string.' % str(config_file))
+
+    if not isinstance(name_for_output, str):
+        raise Exception('name_for_output (%s) must be a string.' % str(name_for_output))
+
+    if l_deg is not None:
+        if not isinstance(l_deg, (float,int)):
+                raise Exception('l (%s) must be a float.' % str(l_deg))
+    if b_deg is not None:
+        if not isinstance(b_deg, (float,int)):
+                raise Exception('b (%s) must be a float.' % str(b_deg))
+    if surveyArea is not None:
+        if not isinstance(surveyArea, (float,int)):
+                raise Exception('surveyArea (%s) must be a float.' % str(surveyArea))
+    if not isinstance(field_scale_unit, str):
+                raise Exception('field_scale_unit (%s) must be a string.' % str(field_scale_unit))
+    if not isinstance(field_shape, str):
+                raise Exception('field_shape (%s) must be a string.' % str(field_shape))
+
+def write_synthpop_params(mod, config_file,
+                          name_for_output,
+                          l_deg: float = None, 
+                          b_deg: float = None,
+                          field_shape: str = 'box',
+                          surveyArea: float = None,
+                          field_scale_unit: str = 'deg',
+                          **kwargs):
+    """
+    Creates the parameter file that Synthpop requires for running.
+
+    Parameters
+    ----------
+    config_file : str
+        Path to Synthpop configuration file
+
+    name_for_output : str
+        The thing you want the output files to be named
+        Examples:
+           'myout'
+           '/some/path/to/myout'
+           '../back/to/some/path/myout'
+
+    l_deg : float
+        Galactic longitude in degrees
+
+    b_deg : float
+        Galactic latitude in degrees
+
+    field_shape : str
+        Shape of the field: may be 'circle' or 'box'
+
+    surveyArea : float
+        Area of the field in field scale unit
+
+    field_scale_unit : str
+        Unit for field scale
+
+    Returns
+    -------
+    <synthpop_param_loc>_synthpop_params.txt : str
+        A text file with the parameters that Synthpop requires to run.
+    """
+    
+    params = [
+        "configFile %s" % config_file,
+        "nameForOutput %s" % name_for_output,
+        "l %s" % l_deg,
+        "b %s" % b_deg,
+        "surveyArea %s" % surveyArea,
+        "fieldScaleUnit %s" % field_scale_unit,
+        "fieldShape %s" % field_shape,
+    ]
+    """if 'output_filename_pattern' in kwargs or mod.parms.output_filename_pattern:
+        file_keys = {
+            "time": datetime.datetime.now().time(),
+            "date": datetime.datetime.now().date(),
+            "l_deg": l_deg,
+            "b_deg": b_deg,
+            "model_name": mod.parms.model_name,
+            "name_for_output": name_for_output,
+            }
+        if mod.parms.scale_factor != 1:
+            scale_factor_ending = f"_scaled{mod.parms.scale_factor:.3f}"
+        else:
+            scale_factor_ending = ""
+
+        name_for_output = mod.parms.output_filename_pattern.format(**file_keys) + scale_factor_ending"""
+
+    synthpop_param_fname = '%s_synthpop_params.txt' % name_for_output
+
+    if 'output_location' in kwargs:
+        output_location = kwargs['output_location']
+    else:
+        output_location = mod.parms.output_location
+
+    synthpop_param_loc = os.path.join(output_location, synthpop_param_fname)
+
+    if not os.path.isdir(output_location) and output_location != '':
+        os.makedirs(output_location)
+
+    print('** Generating %s **' % synthpop_param_fname)
+
+    with open(synthpop_param_loc, 'w') as f:
+        for param in params:
+            f.write(param + '\n')
+            print('-- %s' % param)
+
+def process_location_popsycle(
+    model, name_for_output, l_deg: float = None, 
+    b_deg: float = None,
+    field_shape: str = 'box',
+    surveyArea: float = None,
+    field_scale_unit: str = 'deg',
+    save_data = False, bin_edges_number = None,
+    **kwargs):
+        """
+        Performs the field generation for a given position.
+
+        Parameters
+        ----------
+        model : Synthpop object
+        
+        config_file : str
+            Path to Synthpop configuration file
+
+        name_for_output : str
+            The thing you want the output files to be named
+            Examples:
+               'myout'
+               '/some/path/to/myout'
+               '../back/to/some/path/myout'
+    
+        l_deg : float
+            Galactic longitude in degrees
+    
+        b_deg : float
+            Galactic latitude in degrees
+    
+        field_shape : str
+            Shape of the field: may be 'circle' or 'box'
+    
+        surveyArea : float
+            Area of the field in field scale unit
+    
+        field_scale_unit : str
+            Unit for field scale
+            
+        save_data : bool
+            If True the DataFrame is saved to disk
+            If False the DataFrame are only returned,
+            
+        bin_edges_number : int
+            Number of bins
+        """
+
+        """# Get output parameters
+        if 'output_filename_pattern' in kwargs or model.parms.output_filename_pattern:
+            file_keys = {
+                "time": datetime.datetime.now().time(),
+                "date": datetime.datetime.now().date(),
+                "l_deg": l_deg,
+                "b_deg": b_deg,
+                "model_name": model.parms.model_name,
+                "name_for_output": name_for_output,
+                }
+            if model.parms.scale_factor != 1:
+                scale_factor_ending = f"_scaled{model.parms.scale_factor:.3f}"
+            else:
+                scale_factor_ending = ""
+    
+            name_for_output = f"{model.parms.output_filename_pattern.format(**file_keys) + scale_factor_ending}"
+        else:
+            name_for_output = f"{model.get_filename(l_deg, b_deg)}"""
+
+        if 'output_location' in kwargs:
+            output_location = kwargs['output_location']
+        else:
+            output_location = model.parms.output_location
+    
+        output_root = os.path.join(output_location, name_for_output)
+
+        latitude = l_deg
+        longitude = b_deg
+        if field_scale_unit=='sr':
+            surveyArea *= (180/np.pi)**2
+
+        # Calculate bin edges
+        _, lat_bin_edges, long_bin_edges = _get_bin_edges_box(latitude, longitude, surveyArea, bin_edges_number)
+
+        # Create h5files
+        if model.parms.multiplicity_kwargs != None:
+            with h5py.File(f"{output_root}_companions.h5", 'w') as h5file:
+                h5file['lat_bin_edges'] = lat_bin_edges
+                h5file['long_bin_edges'] = long_bin_edges
+
+        with h5py.File(f"{output_root}.h5", 'w') as h5file:
+            h5file['lat_bin_edges'] = lat_bin_edges
+            h5file['long_bin_edges'] = long_bin_edges
+
+        # Run field generation for each subfield
+        index = 0
+
+        if os.path.exists(output_root + '_synthpop_params.txt'):
+            with open(output_root + '_synthpop_params.txt', 'r') as params_file:
+                    lines = params_file.read()
+        else:
+            lines = ""
+        with open(output_root + '_synthpop_params.txt', 'w') as params_file:
+                params_file.write(f"seed {model.parms.random_seed}\n")
+                params_file.write(lines)
+
+        for i in range(len(lat_bin_edges)-1):
+            for j in range(len(long_bin_edges)-1):
+
+                l_deg=(long_bin_edges[i]+long_bin_edges[i+1])/2
+                b_deg=(lat_bin_edges[j]+lat_bin_edges[j+1])/2
+                field_scale=np.abs(long_bin_edges[i] - long_bin_edges[i+1])
+
+                popsycle_df, popsycle_bin_df = model.process_location(l_deg=(long_bin_edges[i]+long_bin_edges[i+1])/2,
+                                                                  b_deg=(lat_bin_edges[j]+lat_bin_edges[j+1])/2,
+                                                                  field_shape=field_shape,
+                                                                  field_scale=np.abs(long_bin_edges[i] - long_bin_edges[i+1]),
+                                                                  field_scale_unit=field_scale_unit,
+                                                                  save_data=False)
+
+                popsycle_df['obj_id'] = popsycle_df['obj_id'] + index
+                popsycle_bin_df['system_idx'] = popsycle_bin_df['system_idx'] + index
+
+                if len(popsycle_df)>0:
+                    index = popsycle_df['obj_id'].max() + 1  # Keeps track of the number of stars in the dataframe
+
+                popsycle_dataset = {}
+                popsycle_bin_dataset = {}
+                popsycle_dataset[f"l{str(i)}b{str(j)}"] = popsycle_df
+                popsycle_bin_dataset[f"l{str(i)}b{str(j)}"]=popsycle_bin_df
+
+                if model.parms.multiplicity_kwargs != None:
+                    _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, popsycle_bin_dataset, f"{output_root}_companions")
+        
+                _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, popsycle_dataset, output_root)
+
+        print(f"PopSyCLE formatted output saved in {output_root}.h5")
+
+        return
+
+def init_model(config_file, args, kwargs):
+    """
+        Initializes a SynthPop model for use in a multiprocessing pool.
+    """
+    global _model
+    _model = synthpop.SynthPop(config_file, binning_procedure = True, *args, **kwargs)
+    print(_model, flush=True)
+    return _model
+
+def process_location_popsycle_parallel(
+    config_file, name_for_output, l_deg: float = None, 
+    b_deg: float = None,
+    field_shape: str = 'box',
+    surveyArea: float = None,
+    field_scale_unit: str = 'deg',
+    save_data = False, proc_num=1,
+    bin_edges_number = None,
+    *args,**kwargs):
+        """
+        Performs the field generation for a given position with multiprocessing.
+
+        Parameters
+        ----------
+        model : Synthpop object
+        
+        config_file : str
+            Path to Synthpop configuration file
+
+        name_for_output : str
+            The thing you want the output files to be named
+            Examples:
+               'myout'
+               '/some/path/to/myout'
+               '../back/to/some/path/myout'
+    
+        l_deg : float
+            Galactic longitude in degrees
+    
+        b_deg : float
+            Galactic latitude in degrees
+    
+        field_shape : str
+            Shape of the field: may be 'circle' or 'box'
+    
+        surveyArea : float
+            Area of the field in field scale unit
+    
+        field_scale_unit : str
+            Unit for field scale
+            
+        save_data : bool
+            If True the DataFrame is saved to disk
+            If False the DataFrame are only returned,
+            
+        bin_edges_number : int
+            Number of bins
+        """
+
+        print(f"bin edges: {bin_edges_number}")
+        print(f"procs: {proc_num}")
+        
+        latitude = l_deg
+        longitude = b_deg
+        if field_scale_unit=='sr':
+            surveyArea *= (180/np.pi)**2
+
+        model = synthpop.SynthPop(config_file, binning_procedure = True, *args, **kwargs) # Reference model for output parameters
+
+        """# Get output parameters
+        if 'output_filename_pattern' in kwargs or model.parms.output_filename_pattern:
+            file_keys = {
+                "time": datetime.datetime.now().time(),
+                "date": datetime.datetime.now().date(),
+                "l_deg": l_deg,
+                "b_deg": b_deg,
+                "model_name": model.parms.model_name,
+                "name_for_output": name_for_output,
+                }
+            if model.parms.scale_factor != 1:
+                scale_factor_ending = f"_scaled{model.parms.scale_factor:.3f}"
+            else:
+                scale_factor_ending = ""
+    
+            name_for_output = f"{model.parms.output_filename_pattern.format(**file_keys) + scale_factor_ending}"
+        else:
+            name_for_output = f"{model.get_filename(l_deg, b_deg)}"""
+    
+        if 'output_location' in kwargs:
+            output_location = kwargs['output_location']
+        else:
+            output_location = model.parms.output_location
+    
+        output_root = os.path.join(output_location, name_for_output)
+
+        # Calculate bin edges
+        _, lat_bin_edges, long_bin_edges = _get_bin_edges_box(latitude, longitude, surveyArea, bin_edges_number)
+
+        # Write h5files
+        if model.parms.multiplicity_kwargs != None:
+            with h5py.File(f"{output_root}_companions.h5", 'w') as h5file:
+                h5file['lat_bin_edges'] = lat_bin_edges
+                h5file['long_bin_edges'] = long_bin_edges
+
+        with h5py.File(f"{output_root}.h5", 'w') as h5file:
+            h5file['lat_bin_edges'] = lat_bin_edges
+            h5file['long_bin_edges'] = long_bin_edges
+
+        # Multiprocessing arguments
+        index = 0
+        # dict = Manager().dict()
+        # lock = Manager().Lock()
+        # dict['index'] = 0
+        coords_list = []
+        edge_pairs = []
+        
+        for i in range(len(lat_bin_edges)-1):
+            for j in range(len(long_bin_edges)-1):
+
+                _l_deg=(long_bin_edges[i]+long_bin_edges[i+1])/2
+                _b_deg=(lat_bin_edges[j]+lat_bin_edges[j+1])/2
+                field_scale=np.abs(long_bin_edges[i] - long_bin_edges[i+1])
+
+                coords_tuple = (_l_deg, _b_deg, field_scale, field_shape, field_scale_unit, i, j, name_for_output, kwargs)
+                
+                edge_pairs.append(coords_tuple)
+
+        pool = Pool(processes=proc_num, initializer=init_model, initargs=(config_file, args, kwargs,)) # Open multiprocessing pool
+        
+        results = pool.starmap(process_location_popsycle_worker, edge_pairs)  # Run field generation
+
+        pool.close()
+        pool.join()
+
+        for set in results:
+            popsycle_list = {}
+            popsycle_bin_list = {}
+
+            object_df = set[0]
+            companion_df = set[1]
+
+            object_df['obj_id'] = object_df['obj_id'] + index
+            companion_df['system_idx'] = companion_df['system_idx'] + index
+
+            index = object_df['obj_id'].max() + 1
+            
+            popsycle_list[f"l{str(set[4])}b{str(set[5])}"] = object_df   # Object dataframe
+            popsycle_bin_list[f"l{str(set[4])}b{str(set[5])}"]= companion_df  # Companions dataframe
+
+            if model.parms.multiplicity_kwargs != None:
+                _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, popsycle_bin_list, f"{output_root}_companions")
+                
+            _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, popsycle_list, output_root)
+            
+        if os.path.exists(output_root + '_synthpop_params.txt'):
+                with open(output_root + '_synthpop_params.txt', 'r') as params_file:
+                    lines = params_file.read()
+        else:
+            lines = ""
+        with open(output_root + '_synthpop_params.txt', 'w') as params_file:
+                params_file.write(f"seed {model.parms.random_seed}\n")
+                params_file.write(lines)
+
+        print(f"PopSyCLE formatted output saved in {output_root}.h5")
+
+        return
+
+def process_location_popsycle_worker(l_deg, b_deg, field_scale, field_shape, field_scale_unit, i, j, name_for_output, kwargs):
+    """
+        Performs the field generation for a subfield at a given position with multiprocessing.
+        Returns a list containing the generated dataframes, coordinates, and edge numbers.
+        
+    """
+
+    _model.init_populations()
+    
+    popsycle_df, popsycle_bin_df = _model.process_location(l_deg=l_deg,
+                                                                  b_deg=b_deg,
+                                                                  field_shape=field_shape,
+                                                                  field_scale=field_scale,
+                                                                  field_scale_unit=field_scale_unit,
+                                                                  save_data=False)
+
+    
+    # popsycle_df['obj_id'] = popsycle_df['obj_id'] + dict['index']
+    # popsycle_bin_df['system_idx'] = popsycle_bin_df['system_idx'] + dict['index']
+    
+    # dict['index'] = popsycle_df['obj_id'].max() + 1
+
+    return [popsycle_df, popsycle_bin_df, l_deg, b_deg, i, j]
+
+def run_synthpop(output_root="default", longitude=None, 
+                 latitude=None, area=1e-3, proc_num=1, config_file = "popsycle_multiples_defaults.synthpop_conf", *args, **kwargs):
+
+    """
+    Initializes Synthpop model and runs Synthpop framework
+
+    Parameters
+    ----------
+    config_file : str
+        Path to Synthpop configuration file
+
+    output_root : str
+        The thing you want the output files to be named
+        Examples:
+           'myout'
+           '/some/path/to/myout'
+           '../back/to/some/path/myout'
+
+    longitude : float
+        Galactic longitude in degrees
+
+    latitude : float
+        Galactic latitude in degrees
+
+    area : float
+        Area of the field in field scale unit
+
+    field_scale_unit : str
+        Unit for field scale
+        
+    save_data : bool
+        If True the DataFrame is saved to disk
+        If False the DataFrame are only returned,
+
+    Returns
+    -------
+    <name_for_output>__synthpop.log : str
+        A log file with information about the Synthpop execution
+    """
+    # config_file = "popsycle_multiples_defaults.synthpop_conf"
+    field_shape="box"
+    field_scale_unit='deg'
+    save_data = False
+
+    # Rename variables to match SynthPop inputs
+    name_for_output = output_root
+    surveyArea = area
+    l_deg = longitude
+    b_deg = latitude
+    bin_edges_number = kwargs.pop("bin_edges_number", None)
+                     
+    # Error handling/complaining if input types are not right.
+    _check_run_synthpop(config_file, name_for_output, l_deg, b_deg, field_shape, surveyArea, field_scale_unit)
+
+    if proc_num == 1:  # Run without multiprocessing
+        # Create SynthPop model
+        mod = synthpop.SynthPop(config_file, binning_procedure = True, *args, **kwargs)
+    
+        if name_for_output == "default":
+            name_for_output = mod.parms.name_for_output
+    
+        # Writes out galaxia params to disk
+        write_synthpop_params(mod, config_file, name_for_output, l_deg, b_deg, field_shape, surveyArea, field_scale_unit, **kwargs)
+    
+        t0 = time.time()
+    
+        mod.init_populations()
+    
+        # Perform field generation
+        if l_deg is None or b_deg is None or surveyArea is None:
+            cat = mod.process_all()
+        else:
+            process_location_popsycle(mod, name_for_output, l_deg, b_deg, field_shape, surveyArea, field_scale_unit,
+                                                   save_data, bin_edges_number, **kwargs)
+    else:  # Run with multiprocessing
+        mod = synthpop.SynthPop(config_file, binning_procedure = True, *args, **kwargs)
+
+        if name_for_output == "default":
+            name_for_output = mod.parms.name_for_output
+    
+        # Writes out galaxia params to disk
+        write_synthpop_params(mod, config_file, name_for_output, l_deg, b_deg, field_shape, surveyArea, field_scale_unit, 
+                                **kwargs)
+
+        t0 = time.time()
+
+        print(" KWARGS FOR MULTIPROC", kwargs)
+        print(f" N_PROCS {proc_num}, BIN EDGES NUMBER: {bin_edges_number}")
+        
+        process_location_popsycle_parallel(config_file, name_for_output, l_deg, b_deg, field_shape, surveyArea, field_scale_unit,
+                                                   save_data, proc_num, bin_edges_number, *args, **kwargs)
+
+    if 'output_location' in kwargs:
+        output_location = kwargs['output_location']
+    else:
+        output_location = mod.parms.output_location
+
+    output_root = os.path.join(output_location, name_for_output)
+
+    t1 = time.time()
+    ##########
+    # Make log file
+    ##########
+
+    now = datetime.datetime.now()
+    dash_line = '-----------------------------' + '\n'
+    empty_line = '\n'
+
+    line0 = 'FUNCTION INPUT PARAMETERS' + '\n'
+    line1 = 'l_deg , ' + str(l_deg) + '\n'
+    line2 = 'b_deg , ' + str(b_deg) + '\n'
+    line3 = 'surveyArea , ' + str(surveyArea) + '\n'
+    line3b = 'config file , ' + config_file + '\n'
+
+    line12 = 'OTHER INFORMATION' + '\n'
+    line13 = str(t1 - t0) + ' : total runtime (s)' + '\n'
+
+    line17 = 'FILES CREATED' + '\n'
+    line18 = name_for_output + '.ebf : ebf file' + '\n'
+
+    with open(output_root + '_synthpop.log', 'w') as out:
+        out.writelines([line0, dash_line, line1, line2, line3, line3b, 
+                        line12, dash_line, line13,
+                        empty_line, line17, dash_line, line18])
+
 
 def _check_perform_pop_syn(ebf_file, output_root, iso_dir,
                            IFMR,
                            bin_edges_number,
-                           BH_kick_speed_mean, NS_kick_speed_mean,
+                           BH_kick_speed_mean, NS_kick_speed_prms,
                            additional_photometric_systems,
                            multiplicity, binning,
                            overwrite, seed,
@@ -443,11 +1057,17 @@ def _check_perform_pop_syn(ebf_file, output_root, iso_dir,
         Mean of the birth kick speed of BH (in km/s) maxwellian distrubution.
         Defaults to 50 km/s.
 
-    NS_kick_speed_mean : float
-        Mean of the birth kick speed of NS (in km/s) maxwellian distrubution.
-        Defaults to 400 km/s based on distributions found by
-        Hobbs et al 2005 'A statistical study of 233 pulsar proper motions'.
-        https://ui.adsabs.harvard.edu/abs/2005MNRAS.360..974H/abstract
+    NS_kick_speed_prms : dict, optional
+        Dictionary containing Shape, Mean, and Std (if applicable) of the
+        birth kick speed of NS in either a log normal distribution or maxwellian distribution.
+        Keys must include 'shape' and 'mean'.
+        If using a log normal, the 'std' key must also be included.
+        Allowed 'shape' values: 'lognorm', 'maxwell'
+        Example::
+            NS_kick_speed_prms = {'shape': 'lognorm', 'mean': 5.6, 'std': 0.68}
+        Defaults to log normal with mean of 5.6 and std of 0.68 based on distributions found by
+        Disberg et al 2025 'The Kick Velocity Distribution of Isolated Neutron Stars'.
+        https://iopscience.iop.org/article/10.3847/2041-8213/adf286
 
     additional_photometric_systems : list of strs
         The name of the photometric systems which should be calculated from
@@ -515,10 +1135,29 @@ def _check_perform_pop_syn(ebf_file, output_root, iso_dir,
         if not isinstance(BH_kick_speed_mean, float):
             raise Exception('BH_kick_speed_mean (%s) must be an integer or a float.' % str(BH_kick_speed_mean))
 
-    if not isinstance(NS_kick_speed_mean, int):
-        if not isinstance(NS_kick_speed_mean, float):
-            raise Exception('NS_kick_speed_mean (%s) must be an integer or a float.' % str(NS_kick_speed_mean))
+    if not isinstance(NS_kick_speed_prms, dict):
+        raise Exception('NS_kick_speed_prms (%s) must be an dictionary.' % str(NS_kick_speed_prms))
+        
+    if 'shape' not in NS_kick_speed_prms:
+        raise Exception("NS_kick_speed_prms (%s) must include 'shape' as a key." % str(NS_kick_speed_prms))
 
+    if 'mean' not in NS_kick_speed_prms:
+        raise Exception("NS_kick_speed_prms (%s) must include 'mean' as a key." % str(NS_kick_speed_prms))
+
+    if NS_kick_speed_prms['shape'] not in ['lognorm','maxwell']:
+        raise Exception("NS_kick_speed_prms['shape'] (%s) must be one of the following: 'lognorm', 'maxwell'." % str(NS_kick_speed_prms['shape']))
+
+    if not isinstance(NS_kick_speed_prms['mean'],int):
+        if not isinstance(NS_kick_speed_prms['mean'],float):
+            raise Exception("NS_kick_speed_prms['mean'] (%s) must be integer or a float." % str(NS_kick_speed_prms['mean']))
+
+    if NS_kick_speed_prms['shape'] == 'lognorm':
+        if 'std' not in NS_kick_speed_prms:
+            raise Exception("NS_kick_speed_prms (%s) must include 'mean' as a key." % str(NS_kick_speed_prms))
+        if not isinstance(NS_kick_speed_prms['std'],int):
+            if not isinstance(NS_kick_speed_prms['std'],float):
+                raise Exception("NS_kick_speed_prms['std'] (%s) must be integer or a float." % str(NS_kick_speed_prms['std']))
+            
     if multiplicity is not None:
         if not isinstance(multiplicity, MultiplicityResolvedDK):
             raise Exception('multiplicity must be None or a subclass of MultiplicityResolvedDK.')
@@ -559,7 +1198,8 @@ def _check_perform_pop_syn(ebf_file, output_root, iso_dir,
 def perform_pop_syn(ebf_file, output_root, iso_dir,
                     IFMR,
                     bin_edges_number=None,
-                    BH_kick_speed_mean=50, NS_kick_speed_mean=400,
+                    BH_kick_speed_mean=50, 
+                    NS_kick_speed_prms={'shape':'lognormal','mean':5.6,'std':0.68},
                     additional_photometric_systems=None,
                     multiplicity=None, binning = True,
                     overwrite=False, seed=None,
@@ -603,11 +1243,17 @@ def perform_pop_syn(ebf_file, output_root, iso_dir,
         Mean of the birth kick speed of BH (in km/s) maxwellian distrubution.
         Defaults to 50 km/s.
 
-    NS_kick_speed_mean : float, optional
-        Mean of the birth kick speed of NS (in km/s) maxwellian distrubution.
-        Defaults to 400 km/s based on distributions found by
-        Hobbs et al 2005 'A statistical study of 233 pulsar proper motions'.
-        https://ui.adsabs.harvard.edu/abs/2005MNRAS.360..974H/abstract
+    NS_kick_speed_prms : dict, optional
+        Dictionary containing Shape, Mean, and Std (if applicable) of the
+        birth kick speed of NS in either a log normal distribution or maxwellian distribution.
+        Keys must include 'shape' and 'mean'.
+        If using a log normal, the 'std' key must also be included.
+        Allowed 'shape' values: 'lognorm', 'maxwell'
+        Example::
+            NS_kick_speed_prms = {'shape': 'lognorm', 'mean': 5.6, 'std': 0.68}
+        Defaults to log normal with mean of 5.6 and std of 0.68 based on distributions found by
+        Disberg et al 2025 'The Kick Velocity Distribution of Isolated Neutron Stars'.
+        https://iopscience.iop.org/article/10.3847/2041-8213/adf286
 
     additional_photometric_systems : list of strs, optional
         The name of the photometric systems which should be calculated from
@@ -676,7 +1322,7 @@ def perform_pop_syn(ebf_file, output_root, iso_dir,
     _check_perform_pop_syn(ebf_file, output_root, iso_dir,
                            IFMR,
                            bin_edges_number,
-                           BH_kick_speed_mean, NS_kick_speed_mean,
+                           BH_kick_speed_mean, NS_kick_speed_prms,
                            additional_photometric_systems,
                            multiplicity, binning,
                            overwrite, seed,
@@ -880,7 +1526,7 @@ def perform_pop_syn(ebf_file, output_root, iso_dir,
                     #                                          popid_array, age_array, lat_bin_edges, long_bin_edges,
                     #                                          ebf_file,
                     #                                          kdt_star_p, exbv_arr4kdt,
-                    #                                          iso_dir, IFMR, NS_kick_speed_mean, BH_kick_speed_mean,
+                    #                                          iso_dir, IFMR, NS_kick_speed_prms, BH_kick_speed_mean,
                     #                                          multiplicity,
                     #                                          additional_photometric_systems,
                     #                                          t0, binning, seed, output_root, verbose=verbose)
@@ -898,7 +1544,7 @@ def perform_pop_syn(ebf_file, output_root, iso_dir,
                             popid_array, age_array, lat_bin_edges, long_bin_edges,
                             ebf_file,
                             kdt_star_p, exbv_arr4kdt,
-                            iso_dir, IFMR, NS_kick_speed_mean, BH_kick_speed_mean,
+                            iso_dir, IFMR, NS_kick_speed_prms, BH_kick_speed_mean,
                             multiplicity,
                             additional_photometric_systems,
                             t0, binning, seed, output_root, verbose)
@@ -967,7 +1613,7 @@ def perform_pop_syn(ebf_file, output_root, iso_dir,
     line2 = 'output_root , ' + output_root + '\n'
     line3 = 'bin_edges_number , ' + str(bin_edges_number) + '\n'
     line4 = 'BH_kick_speed_mean , ' + str(BH_kick_speed_mean) + ' , (km/s)' + '\n'
-    line5 = 'NS_kick_speed_mean , ' + str(NS_kick_speed_mean) + ' , (km/s)' + '\n'
+    line5 = 'NS_kick_speed_prms , ' + str(NS_kick_speed_prms) + '\n'
     line6 = 'iso_dir , ' + iso_dir + '\n'
     line7 = 'IFMR , ' + str(IFMR) + '\n'
     line8 = 'seed , ' + str(seed) + '\n'
@@ -1039,7 +1685,7 @@ def _mp_init_worker(lock_in, next_id_stars_val_in, next_id_co_val_in):
 def _process_popsyn_stars_in_bin(bin_idx, age_of_bin, metallicity_of_bin,
                                  popid_array, age_array, lat_bin_edges, long_bin_edges,
                                  ebf_file, kdt_star_p, exbv_arr4kdt,
-                                 iso_dir, IFMR, NS_kick_speed_mean, BH_kick_speed_mean,
+                                 iso_dir, IFMR, NS_kick_speed_prms, BH_kick_speed_mean,
                                  multiplicity, additional_photometric_systems, t0,
                                  binning, seed,
                                  output_root, verbose=0):
@@ -1092,11 +1738,17 @@ def _process_popsyn_stars_in_bin(bin_idx, age_of_bin, metallicity_of_bin,
         'Spera15' = IFMR_Spera15
         'SukhboldN20' = IFMR_N20_Sukhbold
         
-    NS_kick_speed_mean : float
-        Mean of the birth kick speed of NS (in km/s) maxwellian distrubution.
-        Defaults to 400 km/s based on distributions found by
-        Hobbs et al 2005 'A statistical study of 233 pulsar proper motions'.
-        https://ui.adsabs.harvard.edu/abs/2005MNRAS.360..974H/abstract
+    NS_kick_speed_prms : dict, optional
+        Dictionary containing Shape, Mean, and Std (if applicable) of the
+        birth kick speed of NS in either a log normal distribution or maxwellian distribution.
+        Keys must include 'shape' and 'mean'.
+        If using a log normal, the 'std' key must also be included.
+        Allowed 'shape' values: 'lognorm', 'maxwell'
+        Example::
+            NS_kick_speed_prms = {'shape': 'lognorm', 'mean': 5.6, 'std': 0.68}
+        Defaults to log normal with mean of 5.6 and std of 0.68 based on distributions found by
+        Disberg et al 2025 'The Kick Velocity Distribution of Isolated Neutron Stars'.
+        https://iopscience.iop.org/article/10.3847/2041-8213/adf286
         
     BH_kick_speed_mean : float
         Mean of the birth kick speed of BH (in km/s) maxwellian distrubution.
@@ -1208,7 +1860,7 @@ def _process_popsyn_stars_in_bin(bin_idx, age_of_bin, metallicity_of_bin,
                                         stars_in_bin,
                                         kdt_star_p, exbv_arr4kdt,
                                         BH_kick_speed_mean=BH_kick_speed_mean,
-                                        NS_kick_speed_mean=NS_kick_speed_mean,
+                                        NS_kick_speed_prms=NS_kick_speed_prms,
                                         additional_photometric_systems=additional_photometric_systems,
                                         multiplicity=multiplicity,
                                         seed=seed)
@@ -1531,12 +2183,71 @@ def _get_bin_edges(l, b, surveyArea, bin_edges_number):
     long_bin_edges[wrap_id] -= 360
     return bin_edges_number, lat_bin_edges, long_bin_edges
 
+def _get_bin_edges_box(l, b, surveyArea, bin_edges_number):
+    """
+    
+    Parameters
+    -----------    
+    l : float
+        Galactic longitude, ranging from -180 degrees to 180 degrees
+        
+    b : float
+        Galactic latitude, ranging from -90 degrees to 90 degrees
+        
+    surveyArea : float
+        Area of the sky that will be generated, in square degrees
+        
+    bin_edges_number :int
+        Number of edges for the bins
+            bins = bin_edges_number - 1
+        Total number of bins is
+            N_bins = (bin_edges_number - 1)**2
+        If set to None (default in perform_pop_syn), then number of bins is
+            bin_edges_number = int(60 * 2 * radius) + 1
+    
+    Returns
+    --------
+    bin_edges_number : int
+        Modified number of edges for the bins.
+        If bin_edges_number = None
+            The widths fo the bins are set to 1/2 an arcmin
+        Bin numbers are set to at least 3 bins.
+        
+    lat_bin_edges : array
+        Edges for the latitude binning (deg)
+
+    long_bin_edges : array
+        Edges for the longitude binning (deg)
+    """
+    # Extend the edges a bit, that's what the * 1.1 is for
+    # (to potentially catch any edge cases.)
+    # make bins of size ~1/2 arcmin
+    width = np.sqrt(surveyArea)/2  # degrees
+    # Define bin_edges_number, if not given in input.
+    if bin_edges_number is None:
+        # set the widths to 1/2 arcmin
+        bin_edges_number = int(60 * 2 * width) + 1
+    # Make sure we have enough bin edges (min is 3)
+    bin_edges_number = max(bin_edges_number, 3)
+    # Make sure we have don't have too many bin edges (max is 40)
+    bin_edges_number = min(bin_edges_number, 40)
+    lat_bin_edges = np.linspace(b + width, b - width,
+                                bin_edges_number)
+    long_bin_edges = np.linspace(l - width, l + width,
+                                 bin_edges_number)
+    # Angle wrapping for longitude
+    wrap_id = np.where(long_bin_edges > 180)[0]
+    long_bin_edges[wrap_id] -= 360
+
+    return bin_edges_number, lat_bin_edges, long_bin_edges
+
 
 def _make_co_dict(log_age,
                   cluster,
                   star_dict,
                   kdt_star_p, exbv_arr4kdt,
-                  BH_kick_speed_mean=50, NS_kick_speed_mean=400,
+                  BH_kick_speed_mean=50, 
+                  NS_kick_speed_prms={'shape':'lognorm','mean':5.6,'std':0.68},
                   additional_photometric_systems=None,
                   multiplicity=None,
                   seed=None):
@@ -1566,11 +2277,17 @@ def _make_co_dict(log_age,
         Mean of the birth kick speed of BH (in km/s) maxwellian distrubution.
         Defaults to 50 km/s.
 
-    NS_kick_speed_mean : float, optional
-        Mean of the birth kick speed of NS (in km/s) maxwellian distrubution.
-        Defaults to 400 km/s based on distributions found by
-        Hobbs et al 2005 'A statistical study of 233 pulsar proper motions'.
-        https://ui.adsabs.harvard.edu/abs/2005MNRAS.360..974H/abstract
+    NS_kick_speed_prms : dict, optional
+        Dictionary containing Shape, Mean, and Std (if applicable) of the 
+        birth kick speed of NS in either a log normal distribution or maxwellian distribution.
+        Keys must include 'shape' and 'mean'. 
+        If using a log normal, the 'std' key must also be included.
+        Allowed 'shape' values: 'lognorm', 'maxwell'
+        Example::
+            NS_kick_speed_prms = {'shape': 'lognorm', 'mean': 5.6, 'std': 0.68}
+        Defaults to log normal with mean of 5.6 and std of 0.68 based on distributions found by
+        Disberg et al 2025 'The Kick Velocity Distribution of Isolated Neutron Stars'.
+        https://iopscience.iop.org/article/10.3847/2041-8213/adf286
 
     additional_photometric_systems : list of strs or None, optional
         The name of the photometric systems which should be calculated from
@@ -1689,9 +2406,15 @@ def _make_co_dict(log_age,
             # user defined mean by the Maxwellian mean.
 
             NS_idx = np.where(co_dict['rem_id'] == 102)[0]
-            NS_kick_speed_scale = NS_kick_speed_mean / (2*np.sqrt(2/np.pi))
             if len(NS_idx) > 0:
-                NS_kick_speed = maxwell.rvs(loc=0, scale=NS_kick_speed_scale, size=len(NS_idx))
+                if NS_kick_speed_prms['shape'] == 'maxwell':
+                    NS_kick_speed_mean = NS_kick_speed_prms['mean']
+                    NS_kick_speed_scale = NS_kick_speed_mean / (2*np.sqrt(2/np.pi))
+                    NS_kick_speed = maxwell.rvs(loc=0, scale=NS_kick_speed_scale, size=len(NS_idx))
+                if NS_kick_speed_prms['shape'] == 'lognorm':
+                    NS_kick_speed_scale = np.exp(NS_kick_speed_prms['mean'])
+                    NS_kick_speed_std = NS_kick_speed_prms['std']
+                    NS_kick_speed = lognorm.rvs(loc=0, scale=NS_kick_speed_scale, s=NS_kick_speed_std, size=len(NS_idx))
                 NS_kick = utils.sample_spherical(len(NS_idx), NS_kick_speed)
                 co_dict['vx'][NS_idx] += NS_kick[0]
                 co_dict['vy'][NS_idx] += NS_kick[1]
@@ -1990,6 +2713,161 @@ def _bin_lb_hdf5(lat_bin_edges, long_bin_edges, obj_arr, output_root, companion_
 
     return
 
+def _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, obj_arr, output_root, companion_obj_arr = None):
+    """
+    Given stars and compact objects, sort them into latitude and
+    longitude bins. Save each latitude and longitude bin, and the edges that
+    define the latitude and longitude bins, as datasets in a compound type hdf5 file.
+
+    Parameters
+    -----------
+    lat_bin_edges : array
+        Edges for the latitude binning (deg)
+
+    long_bin_edges : array
+        Edges for the longitude binning (deg)
+
+    obj_arr : array or None
+        Array of stars or compact objects to be binned
+        (either co_dict or star_dict)
+
+    output_root : str
+        The path and name of the hdf5 file,
+        without suffix (will be saved as output_root.h5)
+
+    companion_obj_arr : astropy table or None, optional
+        Companion table from the ResolvedCluster object. 
+        To be used if creating a companion hdf5 file.
+        Default None.
+        
+    Returns
+    ------------
+    output_root.h5 : hdf5 file
+        An compoud type hdf5 file with datasets that correspond to the longitude bin edges,
+        latitude bin edges, and the compact objects and stars sorted into
+        those bins.
+    """
+    if companion_obj_arr is None:
+        # Create compound datatype from obj_arr
+        compound_dtype = _generate_compound_dtype(list(obj_arr.values())[0])
+    else:
+        compound_dtype = np.dtype(companion_obj_arr[0])
+
+    ##########
+    # Loop through the latitude and longitude bins.
+    ##########
+    """ for i in range(len(obj_arr)):
+        dataframe = obj_arr[i]
+        print(dataframe) """
+    # Open our HDF5 file for reading and appending.
+    # Create as necessary.
+    hf = h5py.File(output_root + '.h5', 'r+')
+
+    if len(obj_arr) > 1:
+        
+        for ll in range(len(long_bin_edges) - 1):
+            for bb in range(len(lat_bin_edges) - 1):
+                # Open our HDF5 file for reading and appending.
+                # Create as necessary.
+                hf = h5py.File(output_root + '.h5', 'r+')
+        
+                # HDF5 dataset name
+                dset_name = 'l' + str(ll) + 'b' + str(bb)
+        
+                # Create data set if needed. Start with 0 stars in the dataset.
+                if dset_name not in hf:
+                    dataset = hf.create_dataset(dset_name, shape=(0,),
+                                                chunks=(1e4,),
+                                                maxshape=(None,),
+                                                dtype=compound_dtype)
+                else:
+                    dataset = hf[dset_name]
+                    continue
+        
+                ##########
+                # Binning the stars and/or compact objects or companions
+                ##########
+                if obj_arr is not None:
+                    dataframe = obj_arr[dset_name]
+                    #id_lb = np.where((dataframe['glat'] != np.nan))[0]
+                    
+                    if len(dataframe) == 0:
+                        continue
+                    
+                    # Loop over the obj_arr and add all columns
+                    # (matching id_lb) into save_data
+                    save_data = np.empty(len(dataframe), dtype=compound_dtype)
+        
+                    if companion_obj_arr is None:
+                        for colname in dataframe:
+                            save_data[colname] = dataframe[colname].to_numpy()
+                    # If making a companion hd5f file, finds corresponding companions and save them
+                    else:
+        #                    companion_id_lb = [np.where(companion_obj_arr['system_idx'] == ii)[0] for ii in dataframe['obj_id'][id_lb]]
+        #                    companion_id_lb = list(np.concatenate(companion_id_lb).ravel()) # Simplifies datastructure
+                        if len(companion_obj_arr) == 0:
+                            continue
+                        save_data = companion_obj_arr.to_numpy()
+        
+                    # Resize the dataset and add data.
+                    old_size = dataset.shape[0]
+                    if companion_obj_arr is None:
+                        new_size = old_size + len(dataframe)
+                    else:
+                        new_size = old_size + len(companion_obj_arr)
+                    dataset.resize((new_size, ))
+                    dataset[old_size:new_size] = save_data
+        
+        hf.close()
+    else:
+
+        # HDF5 dataset name
+        dset_name = next(iter(obj_arr))
+
+        # Create data set if needed. Start with 0 stars in the dataset.
+        if dset_name not in hf:
+            dataset = hf.create_dataset(dset_name, shape=(0,),
+                                        chunks=(1e4,),
+                                        maxshape=(None,),
+                                        dtype=compound_dtype)
+        else:
+            dataset = hf[dset_name]
+
+        ##########
+        # Binning the stars and/or compact objects or companions
+        ##########
+        if obj_arr is not None:
+            dataframe = obj_arr[dset_name]
+            #id_lb = np.where((dataframe['glat'] != np.nan))[0]
+            if len(dataframe) != 0:
+                # Loop over the obj_arr and add all columns
+                # (matching id_lb) into save_data
+                save_data = np.empty(len(dataframe), dtype=compound_dtype)
+    
+                if companion_obj_arr is None:
+                    for colname in dataframe:
+                        save_data[colname] = dataframe[colname].to_numpy()
+                # If making a companion hd5f file, finds corresponding companions and save them
+                else:
+    #                    companion_id_lb = [np.where(companion_obj_arr['system_idx'] == ii)[0] for ii in dataframe['obj_id'][id_lb]]
+    #                    companion_id_lb = list(np.concatenate(companion_id_lb).ravel()) # Simplifies datastructure
+                    if len(companion_obj_arr) != 0:
+                        save_data = companion_obj_arr.to_numpy()
+    
+                # Resize the dataset and add data.
+                old_size = dataset.shape[0]
+                if companion_obj_arr is None:
+                    new_size = old_size + len(dataframe)
+                else:
+                    new_size = old_size + len(companion_obj_arr)
+                dataset.resize((new_size, ))
+                dataset[old_size:new_size] = save_data
+
+            hf.flush()
+        hf.close()
+
+    return
+
 def _no_bins_hdf5(obj_arr, output_root, companion_obj_arr = None):
     """
     Given stars and compact objects save into a compound type hdf5 file.
@@ -2142,7 +3020,7 @@ def _make_cluster(iso_dir, log_age, currentClusterMass,
 
     # Calculate the initial cluster mass
     # changed from 0.08 to 0.11 at start because MIST can't handle.
-    massLimits = np.array([0.11, 0.5, 120])
+    massLimits = np.array([0.07, 0.5, 120])
     powers = np.array([-1.3, -2.3])
     
 
@@ -2164,7 +3042,7 @@ def _make_cluster(iso_dir, log_age, currentClusterMass,
         # Using MIST models to get white dwarfs
         with lock:
             my_iso = synthetic.IsochronePhot(log_age, 0, 10,
-                                         evo_model=evolution.MISTv1(),
+                                         evo_model=evolution.MISTv1(synthpop_extension=True),
                                          filters=my_filt_list,
                                          iso_dir=iso_dir,
                                          metallicity=feh)
@@ -2182,13 +3060,13 @@ def _make_cluster(iso_dir, log_age, currentClusterMass,
             if cluster is None:
                 cluster = synthetic.ResolvedCluster(my_iso, trunc_kroupa,
                                             cluster_chunk_mass, ifmr=IFMR_dict[IFMR],
-                                            seed=seed, verbose=False)
+                                            seed=seed, verbose=False, keep_low_mass_stars=True)
                 _rename_mass_columns_from_spisea(cluster, multiplicity)
 
             elif cluster is not None:
                 cluster_addition = synthetic.ResolvedCluster(my_iso, trunc_kroupa,
                                             cluster_chunk_mass, ifmr=IFMR_dict[IFMR],
-                                            seed=seed, verbose=False)
+                                            seed=seed, verbose=False, keep_low_mass_stars=True)
                 _rename_mass_columns_from_spisea(cluster_addition, multiplicity)
 
                 if multiplicity is not None:
@@ -3516,7 +4394,6 @@ def _calc_event_time_loop(llbb, hdf5_file, obs_time, n_obs, radius_cut,
         lens_id, sorc_id, r_t, sep, event_id1, c = _calc_event_cands_radius(bigpatch,
                                                                             time_array[i],
                                                                             radius_cut)
-
         # Calculate einstein radius and lens-source separation
         theta_E = einstein_radius(bigpatch['systemMass'][lens_id],
                                   r_t[lens_id], r_t[sorc_id])  # mas      
@@ -4140,7 +5017,8 @@ def _convert_photometric_99_to_nan(table, photometric_system='ubv'):
 
 
 def _check_refine_events(input_root, filter_dict, red_law, overwrite, output_file, 
-                         hdf5_file_comp, legacy, seed, filter_name=None, photometric_system=None):
+                         hdf5_file_comp, legacy, seed, filter_name=None, photometric_system=None,
+                         n_proc=1, multi_proc=True, theta_frac=None):
     """
     Checks that the inputs of refine_events are valid
 
@@ -4183,6 +5061,18 @@ def _check_refine_events(input_root, filter_dict, red_law, overwrite, output_fil
 
     photometric_system : str, optional, DEPRECATED
         The name of the photometric system in which the filter exists.
+
+    n_proc : int, optional
+        Number of processors to use. Should not exceed the number of cores.
+        Default is one processor (no parallelization).
+        (only relevant for companions)
+    
+    multi_proc : bool, optional
+        Even if n_proc = 1, a pool is still created. If multi_proc = False,
+        instead there is just a for-loop to generate and analyze the lightcurves.
+        If multi_proc == False, n_proc must = 1.
+        Default is True.
+        (only relevant for companions)
     """
 
     if not isinstance(input_root, str):
@@ -4234,6 +5124,16 @@ def _check_refine_events(input_root, filter_dict, red_law, overwrite, output_fil
         
     if (filter_name is None) ^ (photometric_system is None):
         raise Exception('Either filter_name or photometric_system was provided without the other. Please provide both')
+            
+    if not isinstance(n_proc, int):
+        raise Exception('n_proc (%s) must be an integer.' % str(n_proc))
+    
+    if not isinstance(multi_proc, bool):
+        raise Exception('multi_proc (%s) must be a boolean.' % str(multi_proc))
+
+    if theta_frac is not None:
+        if not (isinstance(theta_frac, int) or isinstance(theta_frac, float)):
+            raise Exception('theta_frac (%s) must be None, int, or float.' % str(theta_frac))
 
     # Check to see that the filter dictionary, and red_law are valid
     if (filter_name is not None) and (photometric_system is not None):
@@ -4270,9 +5170,9 @@ def _check_refine_events(input_root, filter_dict, red_law, overwrite, output_fil
                 raise Exception(exception_str)
 
 
-def refine_events(input_root, red_law, filter_dict = None, filter_name = None, photometric_system = None,
+def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_name = None, photometric_system = None,
                   overwrite=False, output_file='default', hdf5_file_comp=None, legacy = False, seed = None, 
-                  galactic_model_code = 'galaxia'):
+                  galactic_model_code = 'galaxia', n_proc=1, multi_proc=True, theta_frac=None):
     """
     Takes the output Astropy table from calc_events, and from that
     calculates the time of closest approach. Will also return source-lens
@@ -4328,6 +5228,21 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
     photometric_system : str, optional, DEPRECATED
         The name of the photometric system in which the filter exists.
 
+    n_proc : int, optional
+        Number of processors to use. Should not exceed the number of cores.
+        Default is one processor (no parallelization).
+        (only relevant for companions)
+    
+    multi_proc : bool, optional
+        Even if n_proc = 1, a pool is still created. If multi_proc = False,
+        instead there is just a for-loop to generate and analyze the lightcurves.
+        If multi_proc == False, n_proc must = 1.
+        Default is True.
+        (only relevant for companions)
+
+    theta_frac : int or float, optional
+        max allowed u0, must be lower than that used in calc_events to have an effect
+
     Returns
     -------
     <input_root>_refined_events_<photometric_system>_<filt>_<red_law>.fits : fits file
@@ -4350,7 +5265,12 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
 
     # Error handling/complaining if input types are not right.
     _check_refine_events(input_root, filter_dict, red_law, overwrite, output_file, hdf5_file_comp,
-                         legacy, seed, filter_name=filter_name, photometric_system=photometric_system)
+                         legacy, seed, filter_name=filter_name, photometric_system=photometric_system,
+                         n_proc=n_proc, multi_proc=multi_proc, theta_frac=theta_frac)
+
+    if galactic_model_code == "synthpop":
+        print("Warning: red_law is not used in SynthPop.")
+        red_law = ""
     
     if (filter_name is not None) & (photometric_system is not None):
         warn('filter_name and photometric_system are deprecated, please use filter_dict', DeprecationWarning, stacklevel=2)
@@ -4375,7 +5295,6 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
     galaxia_params_file = input_root + '_'+galactic_model_code+'_params.txt'
     calc_events_log_file = input_root + '_calc_events.log'
     perform_pop_syn_log_file = input_root + '_perform_pop_syn.log'
-
 
     if galactic_model_code=='galaxia':
         for filename in [event_fits_file,
@@ -4404,8 +5323,6 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
             event_tab.rename_column('ubv_{}_L'.format(ubv_filter), 'ubv_{}_L'.format(ubv_filter.upper()))
             blend_tab.rename_column('ubv_{}_N'.format(ubv_filter), 'ubv_{}_N'.format(ubv_filter.upper()))
             
-        
-
     # If photometric fields contain -99, convert to nan
     photometric_system = filter_dict.keys()
     filter_name = filter_dict.values()
@@ -4438,7 +5355,6 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
     try:
         with open(perform_pop_syn_log_file, 'r') as my_file:
             for num, line in enumerate(my_file):
-
                 if 'seed ' == line.split(',')[0]:
                     pps_seed = line.split(',')[1].replace('\n', '')
                     try:
@@ -4461,16 +5377,18 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
             pps_seed
         except NameError:
             pps_seed = np.nan
-            
 
     # Calculate time and separation at closest approach, add to table
     # NOTE: calc_closest_approach modifies the event table!
     # It trims out events that peak outside the survey range!
     N_events_original = len(event_tab)
     print('Original candidate events: ', N_events_original)
-    u0, t0 = calc_closest_approach(event_tab, obs_time)
+    u0, t0 = calc_closest_approach(event_tab, obs_time, theta_frac=theta_frac)
     N_events_survey = len(event_tab)
-    print('Candidate events in survey window: ', N_events_survey)
+    if theta_frac is not None:
+        print(f'Candidate events in survey window with theta_frac<{theta_frac}: {N_events_survey}')
+    else:
+        print(f'Candidate events in survey window: {N_events_survey}')
     event_tab['t0'] = t0  # days
     event_tab['u0'] = u0
     if len(event_tab) == 0:
@@ -4490,7 +5408,8 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
         # Add stuff to event_tab... shouldn't have any direct outputs
         for system in filter_dict:
             for filters in filter_dict[system]:
-                _calc_observables(filters, red_law, event_tab, blend_tab, system)
+                _calc_observables(filters, red_law, event_tab, blend_tab, system, galactic_model_code)
+                print(event_tab)
 
         # Relative parallax
         pi_rel = event_tab['rad_L'] ** -1 - event_tab['rad_S'] ** -1
@@ -4505,16 +5424,15 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
         event_tab['gal_seed'] = np.ones(len(event_tab)) * gal_seed
 
         event_tab.write(output_file, overwrite=overwrite)
+
+        print(event_tab)
+        print(output_file)
         
         # Add the filter_dict as a header to store metadata # CHANGE HERE
         filters_string = ', '.join([': '.join([system, ', '.join(filts)]) for system , filts in filter_dict.items()])
         with fits.open(output_file, mode='update') as hdul:
             header = hdul[0].header
             header['filters'] = filters_string
-    
-    
-
-    
     
     # If Multiples
     if hdf5_file_comp is not None:
@@ -4527,86 +5445,30 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
         event_tab_S = copy.deepcopy(event_table).set_index('obj_id_S')
         # Loops through the non-metadata parts of hf_comp square by square
         # so the memory isn't overwhelmed
-        for ii in np.hstack((hf_comp)):
-            if ii != 'galaxyModelFile' and ii != 'lat_bin_edges' and ii != 'long_bin_edges':
-                
-                print('On square {}'.format(ii))
-                
-                patch_comp = np.hstack((hf_comp[ii],))
-                if len(patch_comp) == 0:
-                    continue
-                    
-                patch_comp_df = pd.DataFrame(data = patch_comp, columns = np.dtype(patch_comp[0]).names)
-                
-                # deletes patch so memory not overwhelmed
-                del patch_comp
-                
-                #set the table to be indexed on system_idx
-                #so that they can be joined based on those indices
-                #event tables set to be indexed on obj_id_L, and obj_id_S above loop
-                patch_comp_df = patch_comp_df.set_index('system_idx')
-                
-                patch_comp_df_columns = ['system_idx'] + list(patch_comp_df.columns) + ['obj_id_L', 'obj_id_S', 'prim_type']
-                
-                # only keeps columns where system is associated with a lens or source respectively
-                patch_comp_L = patch_comp_df.join(event_tab_L, lsuffix='_comp', rsuffix='_prim', how='inner')
-                patch_comp_S = patch_comp_df.join(event_tab_S, lsuffix='_comp', rsuffix='_prim', how='inner')
-                
-                # deletes patch so memory not overwhelmed
-                del patch_comp_df
-                
-                # FIX ME: Memory could potentially be cleaned up here.
-                # Reset index adds obj_id_L back as its own column
-                # indexing on patch_comp_df_columns means that it only takes columns that were in the primary event table
-                patch_comp_L['prim_type'] = "L"
-                patch_comp_L['obj_id_L'] = (patch_comp_L.index).astype('float64')
-                patch_comp_L['obj_id_S'] = (patch_comp_L['obj_id_S']).astype('float64')
-                # In newer pandas versions name of index is maintained
-                if patch_comp_L.index.name != 'system_idx':
-                    patch_comp_L['system_idx'] = patch_comp_L.index
-                if len(patch_comp_L) > 0:
-                    patch_comp_L = patch_comp_L.reset_index()[patch_comp_df_columns]
-                
-                patch_comp_S['prim_type'] = "S"
-                patch_comp_S['obj_id_S'] = (patch_comp_S.index).astype('float64')
-                patch_comp_S['obj_id_L'] = (patch_comp_S['obj_id_L']).astype('float64')
-                # In newer pandas versions name of index is maintained
-                if patch_comp_S.index.name != 'system_idx':
-                    patch_comp_S['system_idx'] = patch_comp_S.index
-                if len(patch_comp_S) > 0:
-                    patch_comp_S = patch_comp_S.reset_index()[patch_comp_df_columns]
+        loop_inputs = [(ii, np.hstack((hf_comp[ii],)), event_tab_L, event_tab_S) 
+                                 for ii in np.hstack((hf_comp)) if ii not 
+                                 in ['galaxyModelFile', 'lat_bin_edges', 'long_bin_edges']]
+        
+        if multi_proc:
+            pool = Pool(n_proc)
+            results = pool.starmap(_refine_events_companion_table_loop, loop_inputs)
+            # Multi-Threaded: clean up pool
+            pool.close()
+            pool.join()
+        else:
+            results = []
+            for i, input in enumerate(loop_inputs):
+                results.append(_refine_events_companion_table_loop(*input))
 
-                #For first time companion table is being created
-                if len(companion_table) == 0:
-                    if len(patch_comp_L) > 0:
-                        companion_table = patch_comp_L
-                        if len(patch_comp_S) > 0:
-                            companion_table = pd.concat([companion_table, patch_comp_S], ignore_index=True)
-                            #continue
-                    elif len(patch_comp_S) > 0:
-                        companion_table = patch_comp_S
-                        #continue
-                # For not first-time, appending       
-                else:
-                    # Appends them to companion table
-                    # if-statement necessary because dtype of prim_type column doesn't change
-                    # if the table is empty
-                    if len(patch_comp_L) > 0:
-                        companion_table = pd.concat([companion_table, patch_comp_L], ignore_index=True)
-                    if len(patch_comp_S) > 0:
-                        companion_table = pd.concat([companion_table, patch_comp_S], ignore_index=True)
-                 
-                # deletes patch so memory not overwhelmed
-                del patch_comp_L
-                del patch_comp_S
         hf_comp.close()
-        
-        
+        companion_table = pd.concat(results, ignore_index=True)     
+
         if len(companion_table) > 0:
             
             # Adds parameters
             companion_table = _add_multiples_parameters(companion_table, event_tab)
-            companion_table = _add_binary_angles(companion_table, event_tab)
+            bin_ang_n_proc = n_proc if multi_proc else 1
+            companion_table = _add_binary_angles(companion_table, event_tab, n_proc, multi_proc)
             companion_table = Table.from_pandas(companion_table).filled(np.nan)
             
             # Adds metadata
@@ -4670,8 +5532,62 @@ def refine_events(input_root, red_law, filter_dict = None, filter_name = None, p
     print('refine_events runtime : {0:f} s'.format(t_1 - t_0))
     return
 
+def _refine_events_companion_table_loop(ii, patch_comp, event_tab_L, event_tab_S):
+    """
+    Function to retrieve companion info for each spatial bin, separated out
+    for parallelization.
+    """
+    print('On square {}'.format(ii))
+    if len(patch_comp) == 0:
+        return pd.DataFrame()
+                    
+    patch_comp_df = pd.DataFrame(data = patch_comp, columns = np.dtype(patch_comp[0]).names)
+    # deletes patch so memory not overwhelmed
+    del patch_comp
+                
+    #set the table to be indexed on system_idx
+    #so that they can be joined based on those indices
+    #event tables set to be indexed on obj_id_L, and obj_id_S above loop
+    patch_comp_df = patch_comp_df.set_index('system_idx')
+                
+    patch_comp_df_columns = ['system_idx'] + list(patch_comp_df.columns) + ['obj_id_L', 'obj_id_S', 'prim_type']
+                
+    # only keeps columns where system is associated with a lens or source respectively
+    patch_comp_L = patch_comp_df.join(event_tab_L, lsuffix='_comp', rsuffix='_prim', how='inner')
+    patch_comp_S = patch_comp_df.join(event_tab_S, lsuffix='_comp', rsuffix='_prim', how='inner')
+                
+    # deletes patch so memory not overwhelmed
+    del patch_comp_df
+                
+    # FIX ME: Memory could potentially be cleaned up here.
+    # Reset index adds obj_id_L back as its own column
+    # indexing on patch_comp_df_columns means that it only takes columns that were in the primary event table
+    patch_comp_L['prim_type'] = "L"
+    patch_comp_L['obj_id_L'] = (patch_comp_L.index).astype('float64')
+    patch_comp_L['obj_id_S'] = (patch_comp_L['obj_id_S']).astype('float64')
+    # In newer pandas versions name of index is maintained
+    if patch_comp_L.index.name != 'system_idx':
+        patch_comp_L['system_idx'] = patch_comp_L.index
+    patch_comp_L = patch_comp_L.reset_index()[patch_comp_df_columns]
+                
+    patch_comp_S['prim_type'] = "S"
+    patch_comp_S['obj_id_S'] = (patch_comp_S.index).astype('float64')
+    patch_comp_S['obj_id_L'] = (patch_comp_S['obj_id_L']).astype('float64')
+    # In newer pandas versions name of index is maintained
+    if patch_comp_S.index.name != 'system_idx':
+        patch_comp_S['system_idx'] = patch_comp_S.index
+    patch_comp_S = patch_comp_S.reset_index()[patch_comp_df_columns]
 
-def calc_closest_approach(event_tab, survey_duration):
+    companion_table = pd.concat([patch_comp_L, patch_comp_S], ignore_index=True)
+                 
+    # deletes patch so memory not overwhelmed
+    del patch_comp_L
+    del patch_comp_S
+
+    return companion_table
+
+
+def calc_closest_approach(event_tab, survey_duration, theta_frac=None):
     """
     Calculate the point of closest approach, during a given interval.
     Return the position and time of closest approach.
@@ -4686,6 +5602,10 @@ def calc_closest_approach(event_tab, survey_duration):
 
     survey_duration : int or float
         Survey duration, in days
+
+    theta_frac : int or float, optional
+        Re-cut catalog on u0 if relevant (only matters if smaller
+        than the value used in calc_events)
 
     Returns
     -------
@@ -4716,10 +5636,10 @@ def calc_closest_approach(event_tab, survey_duration):
     # Only include events that peak in survey window,
     # since we can't easily fit parameters for events where we don’t have the peak.
     # FIXME: more efficient way to do this??
-    good = np.where((t_crit > start_time) & (t_crit < end_time))[0]
-    bad = np.where((t_crit <= start_time) | (t_crit >= end_time))[0]
+    good = (t_crit > start_time) & (t_crit < end_time)
+    #bad = np.where((t_crit <= start_time) | (t_crit >= end_time))[0]
 
-    event_tab.remove_rows(bad)
+    event_tab.remove_rows(~good)
 
     # Initialize the time of closest approach vector, minimum of survey
     # NOTE: THIS WILL OVERWRITE CURRENT VALUES
@@ -4729,6 +5649,18 @@ def calc_closest_approach(event_tab, survey_duration):
     # Assign values to closest approach values
     t0 = t_crit[good]
     u0 = calc_distance(event_tab, t0)
+
+    # We may optionally re-filter events on u0 here
+    if theta_frac is not None:
+        u0_lim = theta_frac
+        # Extend search radius for binary systems with wide separation
+        if 'sep_L' in event_tab.columns:
+            print('accounting for seps')
+            u0_lim += (event_tab['sep_L']+event_tab['sep_S'])/event_tab['theta_E']
+        good = np.abs(u0)<=u0_lim
+        t0 = t0[good]
+        u0 = u0[good]
+        event_tab.remove_rows(~good)
 
     return u0, t0
 
@@ -4779,7 +5711,7 @@ def calc_distance(event_tab, time):
     return sign*u
 
 
-def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system='ubv'):
+def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system='ubv', galactic_model_code="galaxia"):
     """
     Given the absolute magnitudes of a bunch of things,
     calculate their blended apparent magnitude and flux.
@@ -4789,12 +5721,17 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
     Filter name is 'j', 'i', etc.
     red_law is Damineli16, Schlegel99, etc.
     """
-    f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
 
-    # Calculate apparent magnitudes
-    app_N = calc_app_mag(blend_tab['rad_N'],
-                         blend_tab[photometric_system + '_' + filter_name + '_N'],
-                         blend_tab['exbv_N'], f_i)
+    if galactic_model_code == "galaxia":
+        f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
+    
+        # Calculate apparent magnitudes
+        app_N = calc_app_mag(blend_tab['rad_N'],
+                             blend_tab[photometric_system + '_' + filter_name + '_N'],
+                             blend_tab['exbv_N'], f_i)
+        
+    if galactic_model_code == "synthpop":
+        app_N = blend_tab[photometric_system + '_' + filter_name + '_N']  # SynthPop: apparent magnitudes
 
     # Convert absolute magnitudes to fluxes, and fix bad values
     flux_N = 10 ** (app_N / -2.5)
@@ -4818,7 +5755,7 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
     return app_blended, flux_N_tot, cent_l, cent_b
 
 
-def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_system='ubv'):
+def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_system='ubv', galactic_model_code = 'galaxia'):
     """
     Calculate a bunch of observable quantities we get out from microlensing
 
@@ -4831,17 +5768,29 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
     blend_tab : Astropy table
 
     """
-    f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
 
+    if galactic_model_code == 'galaxia':
+        f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
     # Calculate apparent magnitude of lens and source, and fix bad values
-    app_S = calc_app_mag(event_tab['rad_S'],
-                         event_tab[photometric_system + '_' + filter_name + '_S'],
-                         event_tab['exbv_S'], f_i)
-    app_L = calc_app_mag(event_tab['rad_L'],
-                         event_tab[photometric_system + '_' + filter_name + '_L'],
-                         event_tab['exbv_L'], f_i)
-    event_tab[photometric_system + '_' + filter_name + '_app_S'] = app_S
-    event_tab[photometric_system + '_' + filter_name + '_app_L'] = app_L
+        app_S = calc_app_mag(event_tab['rad_S'],
+                             event_tab[photometric_system + '_' + filter_name + '_S'],
+                             event_tab['exbv_S'], f_i)
+        app_L = calc_app_mag(event_tab['rad_L'],
+                             event_tab[photometric_system + '_' + filter_name + '_L'],
+                             event_tab['exbv_L'], f_i)
+
+        event_tab[photometric_system + '_' + filter_name + '_app_S'] = app_S
+        event_tab[photometric_system + '_' + filter_name + '_app_L'] = app_L
+    
+    else:
+        app_S = event_tab[photometric_system + '_' + filter_name + '_S']  # SynthPop: apparent magnitudes
+        app_L = event_tab[photometric_system + '_' + filter_name + '_L']
+
+        event_tab.rename_column(photometric_system + '_' + filter_name + '_S', photometric_system + '_' + filter_name + '_app_S')
+        event_tab.rename_column(photometric_system + '_' + filter_name + '_L', photometric_system + '_' + filter_name + '_app_L')
+
+    # event_tab[photometric_system + '_' + filter_name + '_app_S'] = app_S
+    # event_tab[photometric_system + '_' + filter_name + '_app_L'] = app_L
 
     # Convert absolute magnitude to fluxes, and fix bad values
     flux_L = 10 ** (app_L / -2.5)
@@ -4905,7 +5854,8 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
             app_blended, flux_N_tot, cent_l, cent_b = calc_blend_and_centroid(filter_name,
                                                                               red_law,
                                                                               blend_tab[start:end],
-                                                                              photometric_system)
+                                                                              photometric_system,
+                                                                             galactic_model_code=galactic_model_code)
             flux_N[pp] = flux_N_tot
             event_tab['cent_glon_' + filter_name + '_N'][pp] = cent_l
             event_tab['cent_glat_' + filter_name + '_N'][pp] = cent_b
@@ -4934,11 +5884,12 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
     # (commonly used in microlensing): f_source / f_total
     f_blend = flux_S / flux_tot
     event_tab['f_blend_' + filter_name] = f_blend
+    print(event_tab['f_blend_' + filter_name])
 
     return
 
 
-def _add_binary_angles(companion_table, event_table):
+def _add_binary_angles(companion_table, event_table, n_proc=1, multi_proc=True):
     """
     -Adds the following angles to the companion array:
         - alpha: angle between North and binary axis (East of North)
@@ -4956,6 +5907,19 @@ def _add_binary_angles(companion_table, event_table):
         
     event_table : astropy table
         Astropy table with refined events
+
+    n_proc : int
+        number of processes
+
+    n_proc : int, optional
+        Number of processors to use. Should not exceed the number of cores.
+        Default is one processor (no parallelization).
+    
+    multi_proc : bool, optional
+        Even if n_proc = 1, a pool is still created. If multi_proc = False,
+        instead there is just a for-loop to generate and analyze the lightcurves.
+        If multi_proc == False, n_proc must = 1.
+        Default is True.
 
     Returns
     -------
@@ -4975,7 +5939,8 @@ def _add_binary_angles(companion_table, event_table):
     del event_table_df
     
     start_time_bin_angles = time.time()    
-    alphas, phi_pi_Es, phis, tps = calculate_binary_angles(companion_tmp_df_joined)
+
+    alphas, phi_pi_Es, phis, tps = calculate_binary_angles(companion_tmp_df_joined, n_proc, multi_proc)
         
     companion_tmp_df_joined['alpha'] = alphas
     companion_tmp_df_joined['phi_pi_E'] = phi_pi_Es
@@ -4991,8 +5956,156 @@ def _add_binary_angles(companion_table, event_table):
     del companion_tmp_df_joined
     return companion_tmp_df
 
-def calculate_binary_angles(joined_table):
+def _calculate_binary_angles_row(index, row):
     """
+    Single row processor for calculate_binary_angles
+    
+    Parameters
+    ----------
+    index : label
+        row index in the joint companion and event table on obj_id_L and obj_id_S
+    row : Series
+        single event companion row from the joint companion and event table
+
+    Returns
+    -------
+    alpha : float
+        Angle between North and binary axis (East of North)
+    phi_pi_E : float
+        Angle between North and proper motion vector (East of North)
+    phi : float
+        Angle between the proper motion and the binary axis (phi_pi_E - alpha)
+    tps : float
+    
+    """
+            
+    # At the end of refine events prim_type is encoded in bytes
+    # so we need to decode it to strings
+    # if we feed in a table from and alternate location
+    prim_type = row['prim_type']
+    if type(prim_type) == bytes:
+        prim_type = prim_type.decode("utf-8") 
+        
+    if prim_type == 'L':
+        not_prim_type = 'S'
+    else:
+        not_prim_type = 'L'
+    
+    # First calculate binary axis
+    orb = orbits.Orbit()
+    orb.w = row['omega'] # [degrees]
+    orb.o = row['Omega'] # [degrees]
+    orb.i = row['i'] # [degrees]
+    orb.e = row['e'] # float between 0 and 1
+    orb.p = row['P'] # [years]
+    orb.t0 = np.random.rand()*row['P'] + row['t0'] # [years] This is initial
+    orb.mass = row['systemMass_{}'.format(prim_type)] # [Msun]
+
+    tp = orb.t0
+    
+    # Position of the companion when primary at origin
+    # r[0][0] is galactic east
+    # r[0][1] is galactic north
+    # r[0][2] is line of sight away from the sun
+    # Assumes the primary is at the origin (0,0)
+    
+    (r, v, a) = orb.kep2xyz(np.array([row['t0']]))
+
+    r_kpc = np.array([(ii*unit.AU).to('kpc').value for ii in r[0]])
+    
+    r_mas = (np.arcsin(r_kpc[0:2]/row['rad_{}'.format(prim_type)])*unit.radian).to('mas').value
+    
+    # Change in positional offset (b and lcosb) from companion to the primary 
+    # pointing to companion (assuming primary at 0,0)
+    deltaz_lcosb = r_mas[0]
+    deltaz_b = r_mas[1]
+    
+    #b and l of primary
+    z1_b = row['glat_{}'.format(prim_type)]*unit.degree
+    z1_l = row['glon_{}'.format(prim_type)]*unit.degree
+    
+    
+    deltaz_l = deltaz_lcosb/np.cos(np.deg2rad(z1_b)) #Need to find the spherical l instead of projected for SkyCoord
+    
+    #add positions of the primary to the deltas to find b and l of companion
+    z2_b = (deltaz_b*unit.mas + z1_b.to('mas')).to('degree')
+    z2_l = (deltaz_l*unit.mas + z1_l.to('mas')).to('degree')
+    
+    #b and l of primary of system companion not part of
+    not_prim_b = row['glat_{}'.format(not_prim_type)]*unit.degree
+    not_prim_l = row['glon_{}'.format(not_prim_type)]*unit.degree
+    
+    #SkyCoord objects for the primary, companion, and primary of system companion not part of
+    coord_object_z1 = SkyCoord(l = z1_l, b = z1_b, 
+                               pm_l_cosb = row['mu_lcosb_{}'.format(prim_type)]*unit.mas/unit.year, 
+                               pm_b = row['mu_b_{}'.format(prim_type)]*unit.mas/unit.year, 
+                               frame ='galactic')
+    
+    coord_object_z2 = SkyCoord(l = z2_l, b = z2_b, 
+                               pm_l_cosb = row['mu_lcosb_{}'.format(prim_type)]*unit.mas/unit.year, 
+                               pm_b = row['mu_b_{}'.format(prim_type)]*unit.mas/unit.year, 
+                               frame ='galactic')
+    
+    coord_object_not_prim = SkyCoord(l = not_prim_l, b = not_prim_b, 
+                                     pm_l_cosb = row['mu_lcosb_{}'.format(not_prim_type)]*unit.mas/unit.year, 
+                                     pm_b = row['mu_b_{}'.format(not_prim_type)]*unit.mas/unit.year, frame ='galactic')
+
+    #ra and dec of primary, find racosdec to find projected coords
+    z1_ra = coord_object_z1.icrs.ra.value
+    z1_dec = coord_object_z1.icrs.dec.value
+    z1_racosdec = z1_ra*np.cos(np.deg2rad(z1_dec))
+    
+    #ra and dec of companion, find racosdec to find projected coords
+    z2_ra = coord_object_z2.icrs.ra.value
+    z2_dec = coord_object_z2.icrs.dec.value
+    z2_racosdec = z2_ra*np.cos(np.deg2rad(z2_dec))
+    
+    #Find change in dec and racosdec companion - primary (so vector is pointed at companion)
+    deltaz_dec = z2_dec - z1_dec
+    deltaz_racosdec = (z2_ra - z1_ra)*np.cos(np.deg2rad(z1_dec)) #z2_racosdec - z1_racosdec
+    
+    
+    #Proper motions of the primary, comanion, and source in racosdec and dec
+    mu_racosdec_z1 = coord_object_z1.icrs.pm_ra_cosdec.value
+    mu_dec_z1 = coord_object_z1.icrs.pm_dec.value
+    
+    mu_racosdec_z2 = coord_object_z2.icrs.pm_ra_cosdec.value
+    mu_dec_z2 = coord_object_z2.icrs.pm_dec.value
+    
+    mu_racosdec_not_prim = coord_object_not_prim.icrs.pm_ra_cosdec.value
+    mu_dec_not_prim = coord_object_not_prim.icrs.pm_dec.value
+    
+    #Relative proper motion between the primary and companion
+    #delta_mu_racosdec.append(np.abs(mu_racosdec_z1 - mu_racosdec_z2))
+    #delta_mu_dec.append(np.abs(mu_dec_z1 - mu_dec_z2))
+    
+    if np.abs(mu_racosdec_z1 - mu_racosdec_z2) > 0.01 or np.abs(mu_dec_z1 - mu_dec_z2) > 0.01:
+        print('***************** WARNING ******************')
+        print('Discrepancy between companion and primary proper motion components > 0.01 mas/year')
+        print('********************************************')
+        print('mu_racosdec_z1', mu_racosdec_z1)
+        print('mu_racosdec_z2', mu_racosdec_z2)
+        print('mu_dec_z1', mu_dec_z1)
+        print('mu_dec_z2', mu_dec_z2)
+
+    #Relative proper motion between primary and system companion not part of
+    mu_racosdec_rel = mu_racosdec_not_prim - mu_racosdec_z1
+    mu_dec_rel = mu_dec_not_prim - mu_dec_z1
+    
+    
+    # Since deltaz is pointed toward the companion, subtract 180 degrees mod 360 to find alpha
+    alpha = (np.rad2deg(np.arctan2(deltaz_racosdec,deltaz_dec)) - 180) % 360
+    
+    # Mod 360 so it'll be in the same range as alpha
+    phi_pi_E = np.rad2deg(np.arctan2(mu_racosdec_rel,mu_dec_rel)) % 360
+    
+    phi = (alpha - phi_pi_E) % 360
+    
+    return alpha, phi_pi_E, phi, tp
+
+def calculate_binary_angles(joined_table, n_proc=1, multi_proc=True):
+    """
+
     * Calculates the following angles to the companion array:
     
         * alpha: angle between North and binary axis (East of North)
@@ -5009,6 +6122,16 @@ def calculate_binary_angles(joined_table):
     joined_table : pandas table
         Joined companion and event table on obj_id_L and obj_id_S
 
+    n_proc : int, optional
+        Number of processors to use. Should not exceed the number of cores.
+        Default is one processor (no parallelization).
+    
+    multi_proc : bool, optional
+        Even if n_proc = 1, a pool is still created. If multi_proc = False,
+        instead there is just a for-loop to generate and analyze the lightcurves.
+        If multi_proc == False, n_proc must = 1.
+        Default is True.
+
     Returns
     -------
     alphas : list
@@ -5018,141 +6141,22 @@ def calculate_binary_angles(joined_table):
     phis : list
         Angle between the proper motion and the binary axis (phi_pi_E - alpha)
     
-    
     """
-    alphas = []
-    phi_pi_Es = []
-    phis = []
-    tps = []
+    loop_inputs = joined_table.iterrows()
     
-    for index, row in joined_table.iterrows():
-        
-        # At the end of refine events prim_type is encoded in bytes
-        # so we need to decode it to strings
-        # if we feed in a table from and alternate location
-        prim_type = row['prim_type']
-        if type(prim_type) == bytes:
-            prim_type = prim_type.decode("utf-8") 
-            
-        if prim_type == 'L':
-            not_prim_type = 'S'
-        else:
-            not_prim_type = 'L'
-        
-        # First calculate binary axis
-        orb = orbits.Orbit()
-        orb.w = row['omega'] # [degrees]
-        orb.o = row['Omega'] # [degrees]
-        orb.i = row['i'] # [degrees]
-        orb.e = row['e'] # float between 0 and 1
-        orb.p = row['P'] # [years]
-        orb.t0 = np.random.rand()*row['P'] + row['t0'] # [years] This is initial
-        orb.mass = row['systemMass_{}'.format(prim_type)] # [Msun]
+    if multi_proc:
+        pool = Pool(n_proc)
+        results = pool.starmap(_calculate_binary_angles_row, loop_inputs)
+        # Multi-Threaded: clean up pool
+        pool.close()
+        pool.join()
+    else:
+        results = []
+        for i, input in enumerate(loop_inputs):
+            results.append(_calculate_binary_angles_row(*input))
 
-        tps.append(orb.t0)
-        
-        
-        # Position of the companion when primary at origin
-        # r[0][0] is galactic east
-        # r[0][1] is galactic north
-        # r[0][2] is line of sight away from the sun
-        # Assumes the primary is at the origin (0,0)
-        
-        (r, v, a) = orb.kep2xyz(np.array([row['t0']]))
-
-        r_kpc = np.array([(ii*unit.AU).to('kpc').value for ii in r[0]])
-        
-        r_mas = (np.arcsin(r_kpc[0:2]/row['rad_{}'.format(prim_type)])*unit.radian).to('mas').value
-        
-        # Change in positional offset (b and lcosb) from companion to the primary 
-        # pointing to companion (assuming primary at 0,0)
-        deltaz_lcosb = r_mas[0]
-        deltaz_b = r_mas[1]
-        
-        #b and l of primary
-        z1_b = row['glat_{}'.format(prim_type)]*unit.degree
-        z1_l = row['glon_{}'.format(prim_type)]*unit.degree
-        
-        
-        deltaz_l = deltaz_lcosb/np.cos(np.deg2rad(z1_b)) #Need to find the spherical l instead of projected for SkyCoord
-        
-        #add positions of the primary to the deltas to find b and l of companion
-        z2_b = (deltaz_b*unit.mas + z1_b.to('mas')).to('degree')
-        z2_l = (deltaz_l*unit.mas + z1_l.to('mas')).to('degree')
-        
-        #b and l of primary of system companion not part of
-        not_prim_b = row['glat_{}'.format(not_prim_type)]*unit.degree
-        not_prim_l = row['glon_{}'.format(not_prim_type)]*unit.degree
-        
-        #SkyCoord objects for the primary, companion, and primary of system companion not part of
-        coord_object_z1 = SkyCoord(l = z1_l, b = z1_b, 
-                                   pm_l_cosb = row['mu_lcosb_{}'.format(prim_type)]*unit.mas/unit.year, 
-                                   pm_b = row['mu_b_{}'.format(prim_type)]*unit.mas/unit.year, 
-                                   frame ='galactic')
-        
-        coord_object_z2 = SkyCoord(l = z2_l, b = z2_b, 
-                                   pm_l_cosb = row['mu_lcosb_{}'.format(prim_type)]*unit.mas/unit.year, 
-                                   pm_b = row['mu_b_{}'.format(prim_type)]*unit.mas/unit.year, 
-                                   frame ='galactic')
-        
-        coord_object_not_prim = SkyCoord(l = not_prim_l, b = not_prim_b, 
-                                         pm_l_cosb = row['mu_lcosb_{}'.format(not_prim_type)]*unit.mas/unit.year, 
-                                         pm_b = row['mu_b_{}'.format(not_prim_type)]*unit.mas/unit.year, frame ='galactic')
-
-        #ra and dec of primary, find racosdec to find projected coords
-        z1_ra = coord_object_z1.icrs.ra.value
-        z1_dec = coord_object_z1.icrs.dec.value
-        z1_racosdec = z1_ra*np.cos(np.deg2rad(z1_dec))
-        
-        #ra and dec of companion, find racosdec to find projected coords
-        z2_ra = coord_object_z2.icrs.ra.value
-        z2_dec = coord_object_z2.icrs.dec.value
-        z2_racosdec = z2_ra*np.cos(np.deg2rad(z2_dec))
-        
-        #Find change in dec and racosdec companion - primary (so vector is pointed at companion)
-        deltaz_dec = z2_dec - z1_dec
-        deltaz_racosdec = (z2_ra - z1_ra)*np.cos(np.deg2rad(z1_dec)) #z2_racosdec - z1_racosdec
-        
-        
-        #Proper motions of the primary, comanion, and source in racosdec and dec
-        mu_racosdec_z1 = coord_object_z1.icrs.pm_ra_cosdec.value
-        mu_dec_z1 = coord_object_z1.icrs.pm_dec.value
-        
-        mu_racosdec_z2 = coord_object_z2.icrs.pm_ra_cosdec.value
-        mu_dec_z2 = coord_object_z2.icrs.pm_dec.value
-        
-        mu_racosdec_not_prim = coord_object_not_prim.icrs.pm_ra_cosdec.value
-        mu_dec_not_prim = coord_object_not_prim.icrs.pm_dec.value
-        
-        #Relative proper motion between the primary and companion
-        #delta_mu_racosdec.append(np.abs(mu_racosdec_z1 - mu_racosdec_z2))
-        #delta_mu_dec.append(np.abs(mu_dec_z1 - mu_dec_z2))
-        
-        if np.abs(mu_racosdec_z1 - mu_racosdec_z2) > 0.01 or np.abs(mu_dec_z1 - mu_dec_z2) > 0.01:
-            print('***************** WARNING ******************')
-            print('Discrepancy between companion and primary proper motion components > 0.01 mas/year')
-            print('********************************************')
-            print('mu_racosdec_z1', mu_racosdec_z1)
-            print('mu_racosdec_z2', mu_racosdec_z2)
-            print('mu_dec_z1', mu_dec_z1)
-            print('mu_dec_z2', mu_dec_z2)
-
-        #Relative proper motion between primary and system companion not part of
-        mu_racosdec_rel = mu_racosdec_not_prim - mu_racosdec_z1
-        mu_dec_rel = mu_dec_not_prim - mu_dec_z1
-        
-        
-        # Since deltaz is pointed toward the companion, subtract 180 degrees mod 360 to find alpha
-        alpha = (np.rad2deg(np.arctan2(deltaz_racosdec,deltaz_dec)) - 180) % 360
-        
-        # Mod 360 so it'll be in the same range as alpha
-        phi_pi_E = np.rad2deg(np.arctan2(mu_racosdec_rel,mu_dec_rel)) % 360
-        
-        phi = (alpha - phi_pi_E) % 360
-        
-        alphas.append(alpha)
-        phi_pi_Es.append(phi_pi_E)
-        phis.append(phi)
+    results = np.array(results)
+    alphas, phi_pi_Es, phis, tps = results[:,0], results[:,1], results[:,2], results[:,3]
     
     return alphas, phi_pi_Es, phis, tps
 
@@ -5228,7 +6232,8 @@ def _add_multiples_parameters(companion_table, event_table):
 def _check_refine_binary_events(events, companions,
                                 filter_dict,
                                 overwrite, output_file,
-                                save_phot, phot_dir, n_proc, multi_proc):
+                                save_phot, phot_dir, n_proc, multi_proc,
+                                zip_phot):
     """
     Checks that the inputs of refine_binary_events are valid
 
@@ -5272,6 +6277,9 @@ def _check_refine_binary_events(events, companions,
         Even if n_proc = 1, a pool is still created. If multi_proc = False,
         instead there is just a for-loop to generate and analyze the lightcurves.
         If multi_proc == False, n_proc must = 1.
+            
+    zip_phot : bool
+        If set to True, zips the saved photometry
     """
 
     if not isinstance(events, str):
@@ -5296,6 +6304,9 @@ def _check_refine_binary_events(events, companions,
         
     if not isinstance(save_phot, bool):
         raise Exception('save_phot (%s) must be a boolean.' % str(save_phot))
+        
+    if not isinstance(zip_phot, bool):
+        raise Exception('zip_phot (%s) must be a boolean.' % str(save_phot))
         
     if not isinstance(phot_dir, str):
         if not isinstance(phot_dir, type(None)):
@@ -5337,7 +6348,8 @@ def refine_binary_events(events, companions, filter_dict,
                          red_law = 'Damineli16',
                          overwrite = False, output_file = 'default',
                          save_phot = False, phot_dir = None,
-                         n_proc = 1, multi_proc = True):
+                         n_proc = 1, multi_proc = True,
+                         zip_phot=False):
     """
     Takes the output Astropy table from refine_events 
     (both primaries and companions) and from that calculates 
@@ -5419,17 +6431,25 @@ def refine_binary_events(events, companions, filter_dict,
     _check_refine_binary_events(events, companions, 
                          filter_dict,
                          overwrite, output_file,
-                         save_phot, phot_dir, n_proc, multi_proc)
+                         save_phot, phot_dir, n_proc, multi_proc,
+                         zip_phot)
         
 
     event_table = Table.read(events)
     comp_table = Table.read(companions)
 
+    # Set a maximum eccentricity to prevent BAGLE errors
+    e_max = 0.99999
+    if np.any(comp_table['e']>e_max):
+        print("compaion_table has at least 1 e>0.99999, applying ceiling to prevent BAGLE errors")
+        comp_table['e'] = np.minimum(comp_table['e'], e_max)
+
     comp_table['companion_idx'] = np.arange(len(comp_table))
 
-    comp_table.rename_column('m_ukirt_H', 'm_ubv_H')
-    comp_table.rename_column('m_ukirt_J', 'm_ubv_J')
-    comp_table.rename_column('m_ukirt_K', 'm_ubv_K')
+    if 'm_ukirt_H' in comp_table.columns:
+        comp_table.rename_column('m_ukirt_H', 'm_ubv_H')
+        comp_table.rename_column('m_ukirt_J', 'm_ubv_J')
+        comp_table.rename_column('m_ukirt_K', 'm_ubv_K')
 
     event_table['f_blend_%s' % filter_name] = event_table['f_blend_%s' % filter_name] # None of these should be nan
     if type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == np.ma.core.MaskedArray or type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == MaskedColumn:
@@ -5437,20 +6457,12 @@ def refine_binary_events(events, companions, filter_dict,
     
     event_table.add_column( Column(np.zeros(len(event_table), dtype=float), name='n_peaks') )
     event_table.add_column( Column(np.zeros(len(event_table), dtype=float), name='bin_delta_m') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='tE_sys') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='tE_primary') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='primary_t') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='avg_t') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='std_t') )
-    event_table.add_column( Column(np.empty(len(event_table), dtype=float), name='asymmetry') )
-    
-    event_table['bin_delta_m'][:] = np.nan
-    event_table['tE_sys'][:] = np.nan
-    event_table['tE_primary'][:] = np.nan
-    event_table['primary_t'][:] = np.nan
-    event_table['avg_t'][:] = np.nan
-    event_table['std_t'][:] = np.nan
-    event_table['asymmetry'][:] = np.nan
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='tE_sys') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='tE_primary') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='primary_t') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='avg_t') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='std_t') )
+    event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='asymmetry') )
     
     lightcurve_table = Table(names=('obj_id_L', 'obj_id_S', 'companion_id_L', 'companion_id_S', 'class', 'n_peaks', 'bin_delta_m', 
                                      'tE_sys', 'tE_primary', 'primary_t', 'avg_t', 'std_t', 'asymmetry', 'mp_rows', 'used_lightcurve'),
@@ -5472,11 +6484,14 @@ def refine_binary_events(events, companions, filter_dict,
     if multi_proc:
         pool = Pool(n_proc)
     
+    comp_table['obj_id_L'] = comp_table['obj_id_L'].astype(int)
+    comp_table['obj_id_S'] = comp_table['obj_id_S'].astype(int)
     grouped_comps = comp_table.group_by(['obj_id_L', 'obj_id_S'])
     
     event_table_df = event_table.to_pandas().set_index(['obj_id_L', 'obj_id_S'])
     empty_lists = [ [] for _ in range(len(event_table_df)) ]
     event_table_df['companion_idx_list'] = empty_lists
+    event_table_df['companion_idx_list'] = event_table_df['companion_idx_list'].astype('object')
     
     inputs = np.empty(multiples_lightcurves, dtype = object)
     
@@ -5484,7 +6499,7 @@ def refine_binary_events(events, companions, filter_dict,
         obj_id_L = grouped_comps.groups.keys[i][0]
         obj_id_S = grouped_comps.groups.keys[i][1]
         obj_id_L_S = (obj_id_L, obj_id_S)
-        event_table_df['companion_idx_list'].loc[obj_id_L_S] = list(grouped_comps.groups[i]['companion_idx'])
+        event_table_df.at[obj_id_L_S, 'companion_idx_list'] = list(grouped_comps.groups[i]['companion_idx'])
         inputs[i] = [[event_table_df.loc[obj_id_L_S]], grouped_comps.groups[i].to_pandas(), obj_id_L, obj_id_S, 
                      filter_dict, red_law, save_phot, phot_dir, overwrite] 
     
@@ -5503,13 +6518,14 @@ def refine_binary_events(events, companions, filter_dict,
         obj_id_L = grouped_comps.groups.keys[i][0]
         obj_id_S = grouped_comps.groups.keys[i][1]
         obj_id_L_S = (obj_id_L, obj_id_S)
+        print('saving info for', obj_id_L_S)
         for result in results[i]:
             if result[0]['used_lightcurve'] == 1:
                 for key in result_keys:
                     # only lightcurves with highest delta m (if there were triples and
                     # multiple were simulated) go into event_table
                     if key != 'mp_rows' and key != 'used_lightcurve':
-                        event_table_df[key].loc[obj_id_L_S] = result[0][key]
+                        event_table_df.loc[obj_id_L_S, key] = result[0][key]
             
             try:
                 lightcurve_table.add_row(result[1] | result[0])
@@ -5592,7 +6608,17 @@ def refine_binary_events(events, companions, filter_dict,
      
     line14 = '\n'
     if save_phot == True:
-        line14 = phot_dir + ' : directiory of photometry'
+        if not zip_phot:
+            line14 = phot_dir + ' : directiory of photometry'
+        else:
+            try:
+                subprocess.run(f"tar -czvf {phot_dir}.tar.gz -C {phot_dir} . && rm -rf {phot_dir}",
+                           shell=True)
+                line14 = phot_dir + '.tar.gz : zip of photometry directory'
+                print("gzipped light curves")
+            except:
+                print("FAILED TO ZIP bin_phot directory")
+                line14 = phot_dir + ' : directiory of photometry'
        
     
     with open(log_name, 'w') as out:
@@ -5661,7 +6687,6 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
               arameters are used for the lightcurve table. These will all be saved in
               a separate lightcurve_table.
     """
-    
     multi_L = event_table_row[0]['isMultiple_L']
     multi_S = event_table_row[0]['isMultiple_S']
     if multi_L == 1 and multi_S == 1:
@@ -5675,6 +6700,7 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
 
     event_table_row = event_table_row[0]
     obj_id_L, obj_id_S = event_table_row.name
+    #print('obj_ids',obj_id_L, obj_id_S)
     event_table_row = event_table_row.to_frame().T
     event_table_row['obj_id_L'] = obj_id_L
     event_table_row['obj_id_S'] = obj_id_S
@@ -5890,7 +6916,10 @@ def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, o
     tmax = model.t0 + (duration / 2.0)
     dt = np.linspace(tmin, tmax, time_steps)
     
-    if 'get_all_arrays' in dir(model):
+    # Binary-lens models (PSBL, BSBL) can reuse precomputed amplifications.
+    # BAGLE now gives every model a get_all_arrays(), so check for amp_arr
+    # support directly rather than for get_all_arrays.
+    if 'amp_arr' in inspect.signature(model.get_photometry).parameters:
         img, amp = model.get_all_arrays(dt)
         phot = model.get_photometry(dt, amp_arr=amp)
     else: #BSPL
@@ -5934,7 +6963,8 @@ def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, o
     even_cheb = cheb_fit[indices%2==0]
     asymm = np.sqrt(np.sum(odd_cheb**2)/np.sum(even_cheb**2))
     param_dict['asymmetry'] = asymm
-    
+
+    # PEAKS FIX HERE
     # Split up peaks by minima between peaks
     # Note since it's magnitudes all the np.min and such are maxima
     split_data = []
@@ -5942,7 +6972,10 @@ def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, o
     if len(peaks) > 1:
         for i in range(len(peaks) - 1):
             min_btwn_peaks = np.max(phot[peaks[i]:peaks[i+1]])
-            end_idx = np.where(phot[start_idx:] == min_btwn_peaks)[0][0] + start_idx
+            try: # FIXME TEMPORARY ONLY!!!
+                end_idx = np.where(phot[start_idx:] == min_btwn_peaks)[0][0] + start_idx
+            except:
+                return param_dict
             split_data.append([dt[start_idx:end_idx], phot[start_idx:end_idx]])
             start_idx = end_idx
     split_data.append([dt[start_idx:], phot[start_idx:]])
