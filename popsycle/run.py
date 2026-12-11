@@ -1033,8 +1033,8 @@ exit $exitcode
     if not skip_refine_binary_events:
         optional_cmds += '--n-cores-refine-binary-events={} '.format(n_cores_refine_binary_events)
         optional_cmds += '--multi-proc-refine-binary-events={} '.format(multi_proc_refine_binary_events)
-        optional_cmds += '--batch_phot={} '.format(batch_phot)
-        optional_cmds += '--n_per_batch_phot={} '.format(n_per_batch_phot)
+        optional_cmds += '--batch-phot={} '.format(batch_phot)
+        optional_cmds += '--n_per-batch-phot={} '.format(n_per_batch_phot)
 
     if overwrite:
         optional_cmds += '--overwrite '
@@ -1589,7 +1589,7 @@ def main():
     optional.add_argument('--batch-phot', type=bool,
                           help='Save binary light curves in h5 batches',
                           default=False)
-    optional.add_argument('--n_per_batch-phot', type=int,
+    optional.add_argument('--n-per-batch-phot', type=int,
                           help='Ideal number of binary light curves per h5 batch',
                           default=1000)
     optional.add_argument('--seed', type=int,
