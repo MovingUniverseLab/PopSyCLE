@@ -59,6 +59,7 @@ except Exception as e:
     print(e)
     print("Failed to import SynthPop. Functionality will be limited.")
 import pdb
+import json
 
 from astropy.io.fits.verify import VerifyWarning
 filterwarnings('ignore', category=VerifyWarning, append=True)
@@ -111,6 +112,17 @@ multiplicity_list = {'None': None,
                      'MultiplicityResolvedDK': MultiplicityResolvedDK,
                      'MultiplicityResolvedOffner2023': MultiplicityResolvedOffner2023
 }
+
+# Allow numpy values to go into json format
+class NpEncoder(json.JSONEncoder):
+    def default(self, obj):
+        if isinstance(obj, np.integer):
+            return int(obj)
+        if isinstance(obj, np.floating):
+            return float(obj)
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        return super(NpEncoder, self).default(obj)
 
 ###########################################################################
 ############# Population synthesis and associated functions ###############
@@ -4497,7 +4509,6 @@ def _calc_event_cands_radius(bigpatch, timei, radius_cut):
 
     # Converts separations to milliarcseconds
     sep = (sep.to(units.mas)) / units.mas
-
     
     ##########
     # Error checking: calculate how many duplicate (l, b) pairs there are.
@@ -4577,7 +4588,7 @@ def _calc_event_cands_thetaE(bigpatch, theta_E, u, theta_frac, lens_id,
     # If there are binaries extend the search radius to theta_frac + separation between primary
     # and furthest companion.
     if binary_sep is not None:
-        theta_frac_comp = theta_frac + binary_sep
+        theta_frac_comp = theta_frac + binary_sep/theta_E
         if np.shape(u) != np.shape(theta_frac_comp):
             print(u, theta_frac_comp)
         #print(np.shape(u), np.shape(theta_frac_comp), np.shape(theta_frac), np.shape(bigpatch['sep']))
@@ -4611,7 +4622,6 @@ def _calc_event_cands_thetaE(bigpatch, theta_E, u, theta_frac, lens_id,
         mu_lcosb_rel = sorc_table['mu_lcosb'] - lens_table['mu_lcosb']  # mas/yr
         mu_rel = np.sqrt(mu_b_rel ** 2 + mu_lcosb_rel ** 2)  # mas/yr
         t_event = np.ones(len(mu_rel), dtype=float) * timei  # days
-        
 
         # This is all the events for this l, b, time
         # Loop through the lens table and append '_L' to the end of each field
@@ -5144,7 +5154,7 @@ def _check_refine_events(input_root, filter_dict, red_law, overwrite, output_fil
                 raise Exception('source_mag_lim for a filter must be float or int e.g. {\'f146\': 30}.')
             if filter_name is not None:
                 if filter_name != key:
-                raise Exception(f'source_mag_lim {key} does not match filter_name.')
+                    raise Exception(f'source_mag_lim {key} does not match filter_name.')
             elif filter_dict is not None:
                 if not np.any([(key in filter_set) for filter_set in filter_dict.values()]):
                     raise Exception(f'source_mag_lim filter {key} not in filter_dict.')
@@ -5156,7 +5166,7 @@ def _check_refine_events(input_root, filter_dict, red_law, overwrite, output_fil
                 raise Exception('f_blend_lim for a filter must be float or int e.g. {\'f146\': 0.001}.')
             if filter_name is not None:
                 if filter_name != key:
-                raise Exception(f'f_blend_lim {key} does not match filter_name.')
+                    raise Exception(f'f_blend_lim {key} does not match filter_name.')
             elif filter_dict is not None:
                 if not np.any([(key in filter_set) for filter_set in filter_dict.values()]):
                     raise Exception(f'f_blend_lim filter {key} not in filter_dict.')
@@ -5446,12 +5456,14 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
                     if filter in source_mag_lim:
                         col = f'{system}_{filter}_app_S'
                         event_tab = event_tab[event_tab[col]<=source_mag_lim[filter]]
+            print(f'Candidate events after source mag cut: {len(event_tab)}')
         if f_blend_lim is not None:
             for system in filter_dict:
                 for filter in filter_dict[system]:
                     if filter in f_blend_lim:
                         col = f'f_blend_{filter}'
-                        event_tab = event_tab[event_tab[col]<=f_blend_lim[filter]]
+                        event_tab = event_tab[event_tab[col]>=f_blend_lim[filter]]
+            print(f'Candidate events after blending cut: {len(event_tab)}')
 
         # Relative parallax
         pi_rel = event_tab['rad_L'] ** -1 - event_tab['rad_S'] ** -1
@@ -6275,7 +6287,7 @@ def _check_refine_binary_events(events, companions,
                                 filter_dict,
                                 overwrite, output_file,
                                 save_phot, phot_dir, n_proc, multi_proc,
-                                zip_phot):
+                                batch_phot, n_per_batch_phot):
     """
     Checks that the inputs of refine_binary_events are valid
 
@@ -6320,8 +6332,11 @@ def _check_refine_binary_events(events, companions,
         instead there is just a for-loop to generate and analyze the lightcurves.
         If multi_proc == False, n_proc must = 1.
             
-    zip_phot : bool
-        If set to True, zips the saved photometry
+    batch_phot : bool
+        For efficiency, optionally save binary light curves in batched h5 files
+
+    n_per_batch_phot : int
+        Approximate number of light curves to save per h5 batch file
     """
 
     if not isinstance(events, str):
@@ -6347,9 +6362,12 @@ def _check_refine_binary_events(events, companions,
     if not isinstance(save_phot, bool):
         raise Exception('save_phot (%s) must be a boolean.' % str(save_phot))
         
-    if not isinstance(zip_phot, bool):
-        raise Exception('zip_phot (%s) must be a boolean.' % str(save_phot))
-        
+    if not isinstance(batch_phot, bool):
+        raise Exception('batch_phot (%s) must be a boolean.' % str(save_phot))
+    if (batch_phot and not isinstance(n_per_batch_phot, int)) or \
+        (batch_phot and (n_per_batch_phot<1)):
+        raise Exception('if batch_phot==True, n_per_batch_phot (%s) must be a positive int.' % str(save_phot))
+
     if not isinstance(phot_dir, str):
         if not isinstance(phot_dir, type(None)):
             raise Exception('phot_dir (%s) must be a string or None.' % str(phot_dir))
@@ -6444,6 +6462,12 @@ def refine_binary_events(events, companions, filter_dict,
         instead there is just a for-loop to generate and analyze the lightcurves.
         If multi_proc == False, n_proc must = 1.
         Default is True.
+            
+    batch_phot : bool
+        For efficiency, optionally save binary light curves in batched h5 files
+
+    n_per_batch_phot : int
+        Approximate number of light curves to save per h5 batch file
     
     Returns
     -------
@@ -6474,7 +6498,7 @@ def refine_binary_events(events, companions, filter_dict,
                          filter_dict,
                          overwrite, output_file,
                          save_phot, phot_dir, n_proc, multi_proc,
-                         zip_phot)
+                         batch_phot, n_per_batch_phot)
         
 
     event_table = Table.read(events)
@@ -6549,18 +6573,26 @@ def refine_binary_events(events, companions, filter_dict,
     if multi_proc:
         if batch_phot:
             n_batches = int(np.ceil(n_groups/n_per_batch_phot))
-            batched_inputs = np.array_split(inputs, n_batches)
-            results_0 = pool.starmap(batch_lightcurve_analysis, batched_inputs)
+            n_batches = np.maximum(n_proc, n_batches)
+            batched_inputs = list(enumerate(np.array_split(inputs, n_batches)))
+            result_batches = pool.starmap(batch_lightcurve_analysis, batched_inputs)
+            results = list(itertools.chain.from_iterable(result_batches))
         else:
             results = pool.starmap(one_lightcurve_analysis, inputs)
-            # Multi-Threaded: clean up pool
-            pool.close()
-            pool.join()
-    elif multi_proc == False:
+        # Multi-Threaded: clean up pool
+        pool.close()
+        pool.join()
+    else:
         results = np.zeros(len(inputs), dtype=object)
         if batch_phot:
             n_batches = int(np.ceil(n_groups/n_per_batch_phot))
-            batched_inputs = np.array_split(inputs, n_batches)
+            batched_inputs = list(enumerate(np.array_split(inputs, n_batches)))
+            n_done = 0
+            for batched_input in batched_inputs:
+                idx_last = n_done + len(batched_input[1])
+                res = batch_lightcurve_analysis(*batched_input)
+                results[n_done:idx_last] = res
+                n_done = idx_last
             pass
         else:
             for i, input in enumerate(inputs):
@@ -6571,7 +6603,6 @@ def refine_binary_events(events, companions, filter_dict,
         obj_id_L = grouped_comps.groups.keys[i][0]
         obj_id_S = grouped_comps.groups.keys[i][1]
         obj_id_L_S = (obj_id_L, obj_id_S)
-        print('saving info for', obj_id_L_S)
         for result in results[i]:
             if result[0]['used_lightcurve'] == 1:
                 for key in result_keys:
@@ -6661,18 +6692,7 @@ def refine_binary_events(events, companions, filter_dict,
      
     line14 = '\n'
     if save_phot == True:
-        if not zip_phot:
-            line14 = phot_dir + ' : directiory of photometry'
-        else:
-            try:
-                subprocess.run(f"tar -czvf {phot_dir}.tar.gz -C {phot_dir} . && rm -rf {phot_dir}",
-                           shell=True)
-                line14 = phot_dir + '.tar.gz : zip of photometry directory'
-                print("gzipped light curves")
-            except:
-                print("FAILED TO ZIP bin_phot directory")
-                line14 = phot_dir + ' : directiory of photometry'
-       
+        line14 = phot_dir + ' : directiory of photometry'
     
     with open(log_name, 'w') as out:
         out.writelines([line0, dash_line, line1, line2, line3, line3p5, empty_line,
@@ -6686,7 +6706,7 @@ def refine_binary_events(events, companions, filter_dict,
 def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S,
                             filter_dict, red_law,
                             save_phot = False, phot_dir = None, overwrite = False,
-                            phot_batch_file=None):
+                            phot_batch_file=None, phot_batch_file_idx=None):
     """
     Generate BAGLE model, photometry, and generate binary lightcurve parameters.
     
@@ -6782,13 +6802,13 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
                     ecc_ann_convergence_fail = True
                 param_dict = lightcurve_parameter_gen(mod, model_parameter_dict, np.array([global_comp_idx_L, global_comp_idx_S]), 
                                                       obj_id_L, obj_id_S, ecc_ann_convergence_fail, name, save_phot, phot_dir, overwrite,
-                                                      phot_batch_file)
+                                                      phot_batch_file, phot_batch_file_idx)
                 lightcurve_dict = {'obj_id_L' : obj_id_L, 'obj_id_S' : obj_id_S, 'companion_id_L' : comp_table_rows['companion_idx'][comp_idx_L], 
                                    'companion_id_S' : comp_table_rows['companion_idx'][comp_idx_S], 'class' : event_type}
                 lightcurve_parameters.append([param_dict, lightcurve_dict])
                 
             del global_comp_idx_S, global_comp_idx_L, param_dict,
-            lightcurve_dict, model, model_parameter_dict, name
+            #lightcurve_dict, model, model_parameter_dict, name
             
         del comp_idxs_S, comp_idxs_L
                 
@@ -6806,13 +6826,13 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
                 mod = None
                 ecc_ann_convergence_fail = True
             param_dict = lightcurve_parameter_gen(mod, model_parameter_dict, np.array([global_comp_idx]), obj_id_L, obj_id_S, ecc_ann_convergence_fail,
-                                                  name, save_phot, phot_dir, overwrite,phot_batch_file)
+                                                  name, save_phot, phot_dir, overwrite, phot_batch_file, phot_batch_file_idx)
             lightcurve_dict = {'obj_id_L' : obj_id_L, 'obj_id_S' : obj_id_S, 'companion_id_L' : comp_table_rows['companion_idx'][comp_idx], 
                                    'companion_id_S' : np.nan, 'class' : event_type}
             lightcurve_parameters.append([param_dict, lightcurve_dict])
             
             del global_comp_idx, param_dict,
-            lightcurve_dict, model, model_parameter_dict, name
+            #lightcurve_dict, model, model_parameter_dict, name
     
     elif event_type == 'BSPL':
         for comp_idx in range(len(comp_table_rows)):
@@ -6828,13 +6848,13 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
                 mod = None
                 ecc_ann_convergence_fail = True
             param_dict = lightcurve_parameter_gen(mod, model_parameter_dict, np.array([global_comp_idx]), obj_id_L, obj_id_S, ecc_ann_convergence_fail,
-                                                  name, save_phot, phot_dir, overwrite, phot_batch_file)
+                                                  name, save_phot, phot_dir, overwrite, phot_batch_file, phot_batch_file_idx)
             lightcurve_dict = {'obj_id_L' : obj_id_L, 'obj_id_S' : obj_id_S, 'companion_id_L' : np.nan,
                                    'companion_id_S' : comp_table_rows['companion_idx'][comp_idx], 'class' : event_type}
             lightcurve_parameters.append([param_dict, lightcurve_dict])
 
             del global_comp_idx, param_dict,
-            lightcurve_dict, model, model_parameter_dict, name
+            #lightcurve_dict, model, model_parameter_dict, name
 
     # If multiple lightcurves were generated (i.e. for triples)
     # then take the lightcurve with the highest delta_m.
@@ -6856,9 +6876,7 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
     
     del multi_L, multi_S
     
-    if not return_lightcurve
-        return lightcurve_parameters
-    return lightcurve_parameters,
+    return lightcurve_parameters
 
         
 def model_param_dict2fits_header(model_parameter_dict, phot_dir, name):
@@ -6892,7 +6910,7 @@ def model_param_dict2fits_header(model_parameter_dict, phot_dir, name):
 
 def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, obj_id_S, ecc_ann_convergence_fail = False,
                              name=None, save_phot=False, phot_dir=None, overwrite=False,
-                             phot_batch_file=None):
+                             phot_batch_file=None, phot_batch_file_idx=None):
     """
     Find the parameters
     
@@ -6991,8 +7009,13 @@ def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, o
             foo.write(phot_dir + '/' + name + '_phot.fits', overwrite=overwrite)
             model_param_dict2fits_header(model_parameter_dict, phot_dir, name)
         else:
-            pass
-            # WRITE TO open h5 file / create data set within h5 instead of fits file
+            # if (name in phot_batch_file) and overwrite:
+            #     del phot_batch_file[name]
+            # grp.create_dataset(f"{name}/time", data=dt)
+            # grp.create_dataset(f"{name}/phot", data=phot)
+            # grp.create_dataset(f"{name}/model_params", data=json.dumps(model_parameter_dict, separators=(",", ":"), cls=NpEncoder).encode("utf-8"))
+            model_params_str = json.dumps(model_parameter_dict, separators=(",", ":"), cls=NpEncoder).encode("utf-8")
+            phot_batch_file['lightcurves'][phot_batch_file_idx] = (name,dt,phot,model_params_str)
 
     #because this is magnitudes max(phot) is baseline and min(phot) is peak
     #baseline 2000tE away get_photometry
@@ -7083,17 +7106,40 @@ def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, o
             
         param_dict['mp_rows'] = rows
         
-    if not return_lightcurve:
-        return param_dict
-    else:
-        return param_dict, dt, phot, model_parameter_dict
+    return param_dict        
         
-        
-def batch_lightcurve_analysis(inputs)
+def batch_lightcurve_analysis(batch_idx, inputs):
     """
     Wrapper for one_lightcurve_analysis for
     to save the files in a more efficient batched format
     """
+    phot_batch_file=None
+    save_batch_file = inputs[0][-3]
+    if save_batch_file:
+        phot_dir = inputs[0][-2]
+        if not os.path.exists(phot_dir):
+            os.makedirs(phot_dir)
+        phot_dtype = np.dtype([
+            ("name", h5py.string_dtype(encoding="utf-8")),
+            ("time", np.float64, (5000,)),
+            ("phot", np.float64, (5000,)),  # Nested 1D sub-array of shape (3,)
+            ("model_params", h5py.string_dtype(encoding="utf-8"))        # Complex number field
+        ])
+        phot_batch_file = h5py.File(phot_dir+f'/batch_{batch_idx}.h5','w')
+        phot_batch_file.create_dataset(
+            'lightcurves',
+            shape=(np.sum([len(x[1]) for x in inputs]),),
+            dtype=phot_dtype,
+        )
+
+    results = []
+    for idx, event in enumerate(inputs):
+        results.append(one_lightcurve_analysis(*event, phot_batch_file=phot_batch_file, phot_batch_file_idx=idx))
+
+    if save_batch_file:
+        phot_batch_file.close()
+
+    return results
     
 
 ##################################################################
