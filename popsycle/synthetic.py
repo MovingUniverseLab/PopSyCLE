@@ -4588,7 +4588,7 @@ def _calc_event_cands_thetaE(bigpatch, theta_E, u, theta_frac, lens_id,
     # If there are binaries extend the search radius to theta_frac + separation between primary
     # and furthest companion.
     if binary_sep is not None:
-        theta_frac_comp = theta_frac + binary_sep/theta_E
+        theta_frac_comp = theta_frac + binary_sep #/theta_E
         if np.shape(u) != np.shape(theta_frac_comp):
             print(u, theta_frac_comp)
         #print(np.shape(u), np.shape(theta_frac_comp), np.shape(theta_frac), np.shape(bigpatch['sep']))
