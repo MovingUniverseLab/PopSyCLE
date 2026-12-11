@@ -562,7 +562,8 @@ def generate_slurm_script(slurm_config_filename, popsycle_config_filename,
                           multi_proc_refine_events = True,
                           n_cores_refine_binary_events = 1,
                           multi_proc_refine_binary_events = True,
-                          zip_phot=False,
+                          batch_phot=False,
+                          n_per_batch_phot=1000,
                           jobname='default',
                           seed=None, overwrite=False, submitFlag=True,
                           returnJobID=True, dependencyJobID=None,
@@ -673,9 +674,11 @@ def generate_slurm_script(slurm_config_filename, popsycle_config_filename,
         If multi_proc == False, n_proc must = 1.
         Default is True.
 
-    zip_phot : bool, optional
-        zip light curves generated in refine_binary_events
-        Default is False.
+    batch_phot : bool
+        For efficiency, optionally save binary light curves in batched h5 files
+
+    n_per_batch_phot : int
+        Approximate number of binary light curves to save per h5 batch file
 
     skip_galaxia : bool, optional
         If True, pipeline will not run Galaxia and assume that the
@@ -905,7 +908,7 @@ def generate_slurm_script(slurm_config_filename, popsycle_config_filename,
                                     overwrite=overwrite,
                                     output_file='default', save_phot=True,
                                     phot_dir=phot_dir, multi_proc=multi_proc_refine_binary_events,
-                                    zip_phot=zip_phot)
+                                    batch_phot=batch_phot, n_per_batch_phot=n_per_batch_phot)
 
 
     # Make a run directory for the PopSyCLE output
@@ -1030,7 +1033,8 @@ exit $exitcode
     if not skip_refine_binary_events:
         optional_cmds += '--n-cores-refine-binary-events={} '.format(n_cores_refine_binary_events)
         optional_cmds += '--multi-proc-refine-binary-events={} '.format(multi_proc_refine_binary_events)
-        optional_cmds += '--zip-phot={} '.format(zip_phot)
+        optional_cmds += '--batch_phot={} '.format(batch_phot)
+        optional_cmds += '--n_per_batch_phot={} '.format(n_per_batch_phot)
 
     if overwrite:
         optional_cmds += '--overwrite '
@@ -1188,7 +1192,8 @@ def run(output_root='root0',
         multi_proc_refine_events=True,
         n_cores_refine_binary_events=1,
         multi_proc_refine_binary_events=True,
-        zip_phot=False,
+        batch_phot=False,
+        n_per_batch_phot=1000,
         verbose=0,
         seed=None,
         overwrite=False,
@@ -1360,7 +1365,7 @@ def run(output_root='root0',
                                     overwrite=overwrite,
                                     output_file='default', save_phot=True,
                                     phot_dir=phot_dir, multi_proc=multi_proc_refine_binary_events,
-                                    zip_phot=zip_phot)
+                                    batch_phot=batch_phot, n_per_batch_phot=n_per_batch_phot)
 
     if not skip_galaxia:
         galactic_model_code = "galaxia"
@@ -1517,7 +1522,7 @@ def run(output_root='root0',
                                        save_phot=True,
                                        phot_dir=phot_dir,
                                        multi_proc=multi_proc_refine_binary_events,
-                                       zip_phot=zip_phot)
+                                       batch_phot=batch_phot, n_per_batch_phot=n_per_batch_phot)
 
     t1 = time.time()
     print('run.py runtime : {0:f} s'.format(t1 - t0))
@@ -1581,9 +1586,12 @@ def main():
                           help='Controls multi processing for refine binary events '
                           'even if n-cores=1',
                           default=True)
-    optional.add_argument('--zip-phot', type=bool,
-                          help='Zip the saved binary light curves',
+    optional.add_argument('--batch-phot', type=bool,
+                          help='Save binary light curves in h5 batches',
                           default=False)
+    optional.add_argument('--n_per_batch-phot', type=int,
+                          help='Ideal number of binary light curves per h5 batch',
+                          default=1000)
     optional.add_argument('--seed', type=int,
                           help='Set a seed for all PopSyCLE functions with '
                                'randomness, which are running Galaxia and '
@@ -1636,7 +1644,8 @@ def main():
         multi_proc_refine_events=args.multi_proc_refine_events,
         n_cores_refine_binary_events=args.n_cores_refine_binary_events,
         multi_proc_refine_binary_events=args.multi_proc_refine_binary_events,
-        zip_phot=args.zip_phot,
+        batch_phot=args.batch_phot,
+        n_per_batch_phot=args.n_per_batch_phot,
         seed=args.seed,
         overwrite=args.overwrite,
         skip_galaxia=args.skip_galaxia,
