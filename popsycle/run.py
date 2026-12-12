@@ -1034,7 +1034,7 @@ exit $exitcode
         optional_cmds += '--n-cores-refine-binary-events={} '.format(n_cores_refine_binary_events)
         optional_cmds += '--multi-proc-refine-binary-events={} '.format(multi_proc_refine_binary_events)
         optional_cmds += '--batch-phot={} '.format(batch_phot)
-        optional_cmds += '--n_per-batch-phot={} '.format(n_per_batch_phot)
+        optional_cmds += '--n-per-batch-phot={} '.format(n_per_batch_phot)
 
     if overwrite:
         optional_cmds += '--overwrite '
