@@ -5307,7 +5307,7 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
                          source_mag_lim=source_mag_lim, f_blend_lim=f_blend_lim)
 
     if galactic_model_code == "synthpop":
-        print("Warning: red_law is not used in SynthPop.")
+        print("Warning: red_law is not used in SynthPop if apparent mags are provided.")
         red_law = ""
     
     if (filter_name is not None) & (photometric_system is not None):
@@ -5449,7 +5449,7 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
         # Add stuff to event_tab... shouldn't have any direct outputs
         for system in filter_dict:
             for filters in filter_dict[system]:
-                _calc_observables(filters, red_law, event_tab, blend_tab, system, galactic_model_code)
+                _calc_observables(filters, red_law, event_tab, blend_tab, system)
                 print(event_tab)
                 
         # Cut on blending and source magnitude, if relevant
@@ -5768,7 +5768,7 @@ def calc_distance(event_tab, time):
     return sign*u
 
 
-def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system='ubv', galactic_model_code="galaxia"):
+def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system='ubv'):
     """
     Given the absolute magnitudes of a bunch of things,
     calculate their blended apparent magnitude and flux.
@@ -5779,7 +5779,7 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
     red_law is Damineli16, Schlegel99, etc.
     """
 
-    if galactic_model_code == "galaxia":
+    if (photometric_system + '_' + filter_name + '_app_N') not in blend_tab:
         f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
     
         # Calculate apparent magnitudes
@@ -5787,7 +5787,7 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
                              blend_tab[photometric_system + '_' + filter_name + '_N'],
                              blend_tab['exbv_N'], f_i)
         
-    if galactic_model_code == "synthpop":
+    else: # If we have app mags from SynthPop
         app_N = blend_tab[photometric_system + '_' + filter_name + '_app_N']  # SynthPop: apparent magnitudes
 
     # Convert absolute magnitudes to fluxes, and fix bad values
@@ -5812,7 +5812,7 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
     return app_blended, flux_N_tot, cent_l, cent_b
 
 
-def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_system='ubv', galactic_model_code = 'galaxia'):
+def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_system='ubv'):
     """
     Calculate a bunch of observable quantities we get out from microlensing
 
@@ -5826,7 +5826,7 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
 
     """
 
-    if galactic_model_code == 'galaxia':
+    if (photometric_system + '_' + filter_name + '_app_S') not in event_tab.columns:
         f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
         # Calculate apparent magnitude of lens and source, and fix bad values
         app_S = calc_app_mag(event_tab['rad_S'],
@@ -5837,7 +5837,7 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
                              event_tab['exbv_L'], f_i)
         event_tab[photometric_system + '_' + filter_name + '_app_S'] = app_S
         event_tab[photometric_system + '_' + filter_name + '_app_L'] = app_L
-    else:
+    else: # If we have app mags from SynthPop 
         app_S = event_tab[photometric_system + '_' + filter_name + '_app_S']
         app_L = event_tab[photometric_system + '_' + filter_name + '_app_L']
 
@@ -5903,8 +5903,7 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
             app_blended, flux_N_tot, cent_l, cent_b = calc_blend_and_centroid(filter_name,
                                                                               red_law,
                                                                               blend_tab[start:end],
-                                                                              photometric_system,
-                                                                              galactic_model_code=galactic_model_code)
+                                                                              photometric_system)
             flux_N[pp] = flux_N_tot
             event_tab['cent_glon_' + filter_name + '_N'][pp] = cent_l
             event_tab['cent_glat_' + filter_name + '_N'][pp] = cent_b
@@ -6530,8 +6529,9 @@ def refine_binary_events(events, companions, filter_dict,
     event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='asymmetry') )
     
     lightcurve_table = Table(names=('obj_id_L', 'obj_id_S', 'companion_id_L', 'companion_id_S', 'class', 'n_peaks', 'bin_delta_m', 
-                                     'tE_sys', 'tE_primary', 'primary_t', 'avg_t', 'std_t', 'asymmetry', 'mp_rows', 'used_lightcurve'),
-                            dtype = (int, int, float, float, str, float, float, float, float, float, float, float, float, dict, bool))
+                                     'tE_sys', 'tE_primary', 'primary_t', 'avg_t', 'std_t', 'asymmetry', 'mp_rows', 'used_lightcurve',
+                                     'batch_number'),
+                            dtype = (int, int, float, float, str, float, float, float, float, float, float, float, float, dict, bool, int))
     
     # This table is for events with more than one peak to characterize those peaks
     # comp_id is position of companion in companion table for reference
@@ -6705,7 +6705,7 @@ def refine_binary_events(events, companions, filter_dict,
 def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S,
                             filter_dict, red_law,
                             save_phot = False, phot_dir = None, overwrite = False,
-                            phot_batch_file=None, phot_batch_file_idx=None):
+                            phot_batch_file=None, phot_batch_file_idx=-1):
     """
     Generate BAGLE model, photometry, and generate binary lightcurve parameters.
     
@@ -6803,7 +6803,8 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
                                                       obj_id_L, obj_id_S, ecc_ann_convergence_fail, name, save_phot, phot_dir, overwrite,
                                                       phot_batch_file, phot_batch_file_idx)
                 lightcurve_dict = {'obj_id_L' : obj_id_L, 'obj_id_S' : obj_id_S, 'companion_id_L' : comp_table_rows['companion_idx'][comp_idx_L], 
-                                   'companion_id_S' : comp_table_rows['companion_idx'][comp_idx_S], 'class' : event_type}
+                                   'companion_id_S' : comp_table_rows['companion_idx'][comp_idx_S], 'class' : event_type,
+                                   'batch_number': phot_batch_file_idx}
                 lightcurve_parameters.append([param_dict, lightcurve_dict])
                 
             del global_comp_idx_S, global_comp_idx_L, param_dict,
@@ -6827,7 +6828,8 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
             param_dict = lightcurve_parameter_gen(mod, model_parameter_dict, np.array([global_comp_idx]), obj_id_L, obj_id_S, ecc_ann_convergence_fail,
                                                   name, save_phot, phot_dir, overwrite, phot_batch_file, phot_batch_file_idx)
             lightcurve_dict = {'obj_id_L' : obj_id_L, 'obj_id_S' : obj_id_S, 'companion_id_L' : comp_table_rows['companion_idx'][comp_idx], 
-                                   'companion_id_S' : np.nan, 'class' : event_type}
+                                   'companion_id_S' : np.nan, 'class' : event_type,
+                                   'batch_number': phot_batch_file_idx}
             lightcurve_parameters.append([param_dict, lightcurve_dict])
             
             del global_comp_idx, param_dict,
@@ -6849,7 +6851,8 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
             param_dict = lightcurve_parameter_gen(mod, model_parameter_dict, np.array([global_comp_idx]), obj_id_L, obj_id_S, ecc_ann_convergence_fail,
                                                   name, save_phot, phot_dir, overwrite, phot_batch_file, phot_batch_file_idx)
             lightcurve_dict = {'obj_id_L' : obj_id_L, 'obj_id_S' : obj_id_S, 'companion_id_L' : np.nan,
-                                   'companion_id_S' : comp_table_rows['companion_idx'][comp_idx], 'class' : event_type}
+                                   'companion_id_S' : comp_table_rows['companion_idx'][comp_idx], 'class' : event_type,
+                                   'batch_number': phot_batch_file_idx}
             lightcurve_parameters.append([param_dict, lightcurve_dict])
 
             del global_comp_idx, param_dict,
@@ -6909,7 +6912,7 @@ def model_param_dict2fits_header(model_parameter_dict, phot_dir, name):
 
 def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, obj_id_S, ecc_ann_convergence_fail = False,
                              name=None, save_phot=False, phot_dir=None, overwrite=False,
-                             phot_batch_file=None, phot_batch_file_idx=None):
+                             phot_batch_file=None, phot_batch_file_idx=-1):
     """
     Find the parameters
     
