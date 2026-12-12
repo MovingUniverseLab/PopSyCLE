@@ -5371,7 +5371,10 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
     # Only keep events with luminous sources
     for system in filter_dict:
         for filters in filter_dict[system]:
-            event_tab = event_tab[~np.isnan(event_tab[system + '_' + filters + '_S'])]
+            if (system + '_' + filters + '_S') in event_tab.columns:
+                event_tab = event_tab[~np.isnan(event_tab[system + '_' + filters + '_S'])]
+            else:
+                event_tab = event_tab[~np.isnan(event_tab[system + '_' + filters + '_app_S'])]
 
     # Grab the obs_time from the calc_events log
     with open(calc_events_log_file, 'r') as my_file:
@@ -5785,7 +5788,7 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
                              blend_tab['exbv_N'], f_i)
         
     if galactic_model_code == "synthpop":
-        app_N = blend_tab[photometric_system + '_' + filter_name + '_N']  # SynthPop: apparent magnitudes
+        app_N = blend_tab[photometric_system + '_' + filter_name + '_app_N']  # SynthPop: apparent magnitudes
 
     # Convert absolute magnitudes to fluxes, and fix bad values
     flux_N = 10 ** (app_N / -2.5)
@@ -5825,26 +5828,18 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
 
     if galactic_model_code == 'galaxia':
         f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
-    # Calculate apparent magnitude of lens and source, and fix bad values
+        # Calculate apparent magnitude of lens and source, and fix bad values
         app_S = calc_app_mag(event_tab['rad_S'],
                              event_tab[photometric_system + '_' + filter_name + '_S'],
                              event_tab['exbv_S'], f_i)
         app_L = calc_app_mag(event_tab['rad_L'],
                              event_tab[photometric_system + '_' + filter_name + '_L'],
                              event_tab['exbv_L'], f_i)
-
         event_tab[photometric_system + '_' + filter_name + '_app_S'] = app_S
         event_tab[photometric_system + '_' + filter_name + '_app_L'] = app_L
-    
     else:
-        app_S = event_tab[photometric_system + '_' + filter_name + '_S']  # SynthPop: apparent magnitudes
-        app_L = event_tab[photometric_system + '_' + filter_name + '_L']
-
-        event_tab.rename_column(photometric_system + '_' + filter_name + '_S', photometric_system + '_' + filter_name + '_app_S')
-        event_tab.rename_column(photometric_system + '_' + filter_name + '_L', photometric_system + '_' + filter_name + '_app_L')
-
-    # event_tab[photometric_system + '_' + filter_name + '_app_S'] = app_S
-    # event_tab[photometric_system + '_' + filter_name + '_app_L'] = app_L
+        app_S = event_tab[photometric_system + '_' + filter_name + '_app_S']
+        app_L = event_tab[photometric_system + '_' + filter_name + '_app_L']
 
     # Convert absolute magnitude to fluxes, and fix bad values
     flux_L = 10 ** (app_L / -2.5)
@@ -5909,7 +5904,7 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
                                                                               red_law,
                                                                               blend_tab[start:end],
                                                                               photometric_system,
-                                                                             galactic_model_code=galactic_model_code)
+                                                                              galactic_model_code=galactic_model_code)
             flux_N[pp] = flux_N_tot
             event_tab['cent_glon_' + filter_name + '_N'][pp] = cent_l
             event_tab['cent_glat_' + filter_name + '_N'][pp] = cent_b
@@ -6518,8 +6513,12 @@ def refine_binary_events(events, companions, filter_dict,
         comp_table.rename_column('m_ukirt_K', 'm_ubv_K')
 
     event_table['f_blend_%s' % filter_name] = event_table['f_blend_%s' % filter_name] # None of these should be nan
-    if type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == np.ma.core.MaskedArray or type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == MaskedColumn:
-        comp_table['m_%s_%s' % (photometric_system, filter_name)] = comp_table['m_%s_%s' % (photometric_system, filter_name)].filled(np.nan) 
+    if ('m_%s_%s_app' % (photometric_system, filter_name)) in comp_table.columns:
+        if type(comp_table['m_%s_%s_app' % (photometric_system, filter_name)]) == np.ma.core.MaskedArray or type(comp_table['m_%s_%s_app' % (photometric_system, filter_name)]) == MaskedColumn:
+            comp_table['m_%s_%s+app' % (photometric_system, filter_name)] = comp_table['m_%s_%s_app' % (photometric_system, filter_name)].filled(np.nan) 
+    else:
+        if type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == np.ma.core.MaskedArray or type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == MaskedColumn:
+            comp_table['m_%s_%s' % (photometric_system, filter_name)] = comp_table['m_%s_%s' % (photometric_system, filter_name)].filled(np.nan) 
     
     event_table.add_column( Column(np.zeros(len(event_table), dtype=float), name='n_peaks') )
     event_table.add_column( Column(np.zeros(len(event_table), dtype=float), name='bin_delta_m') )
