@@ -746,6 +746,10 @@ def generate_slurm_script(slurm_config_filename, popsycle_config_filename,
                         'run.generate_popsycle_config_file '
                         'before proceeding.'.format(popsycle_config_filename))
 
+    if run_synthpop and (not skip_galaxia):
+        raise Exception('Cannot run with run_synthpop=True and skip_galaxia=False -- choose one '
+            'underlying Galactic model.')
+
     # Enforce popsycle_config_filename is an absolute path
     popsycle_config_filename = os.path.abspath(popsycle_config_filename)
     popsycle_config = load_config_file(popsycle_config_filename)
@@ -847,7 +851,6 @@ def generate_slurm_script(slurm_config_filename, popsycle_config_filename,
     # Check pipeline stages for valid inputs
     _check_slurm_config(slurm_config, walltime)
     if not skip_galaxia:
-        
         _check_run_galaxia(output_root=output_root,
                            longitude=longitude,
                            latitude=latitude,
