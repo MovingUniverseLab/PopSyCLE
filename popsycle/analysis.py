@@ -260,7 +260,7 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False):
     else:
         return np.concatenate(rem_ids), np.concatenate(thetaEs), np.concatenate(piEs), np.concatenate(tEs), np.concatenate(weights), np.concatenate(dls)
 
-def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21
+def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21,
                           max_stars_per_bin=1e4, tE_range=(0,np.inf),
                           ext_law='Damineli16'):
     """
