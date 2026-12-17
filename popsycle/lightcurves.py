@@ -591,12 +591,12 @@ def get_psbl_lightcurve_parameters(events, companions, comp_idx_L, filter_dict, 
         for filter_name in filter_dict[photometric_system]:
             filt = photometric_system + '_' + filter_name
             
-            if '%s_%s_L' % (photometric_system, filter_name) in event:  # SynthPop apparent magnitude implementation
-                magL_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_L]
-                magL_pri = event['%s_%s_L' % (photometric_system, filter_name)]
+            if 'm_%s_%s_app' % (photometric_system, filter_name) in companions.columns:  # SynthPop apparent magnitude implementation
+                magL_sec = companions['m_%s_%s_app' % (photometric_system, filter_name)][comp_idx_L]
+                magL_pri = event['%s_%s_app_L' % (photometric_system, filter_name)]
             else:
                 magL_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_L]
-                magL_pri = event['%s_%s_app_L' % (photometric_system, filter_name)]
+                magL_pri = event['%s_%s_L' % (photometric_system, filter_name)]
 
             if np.ma.is_masked(magL_pri):
                 magL_pri = 99
@@ -719,13 +719,13 @@ def get_bspl_lightcurve_parameters(events, companions, comp_idx_S, filter_dict, 
             filt = photometric_system+'_'+filter_name
             f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
             
-            mag_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_S]
-            if np.ma.is_masked(mag_sec):
-                mag_sec = np.nan
-            if '%s_%s_S' % (photometric_system, filter_name) in event:
-                mag_src_sec_tmp = synthetic.calc_app_mag(event['rad_S'], mag_sec, event['exbv_S'], f_i)
+            if 'm_%s_%s_app' % (photometric_system, filter_name) in companions.columns: #synthpop case
+                mag_src_sec_tmp = companions['m_%s_%s_app' % (photometric_system, filter_name)][comp_idx_S]
+                if np.ma.is_masked(mag_src_sec_tmp): mag_src_sec_tmp = np.nan
             else:
-                mag_src_sec_tmp = mag_sec
+                mag_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_S]
+                if np.ma.is_masked(mag_sec): mag_sec = np.nan
+                mag_src_sec_tmp = synthetic.calc_app_mag(event['rad_S'], mag_sec, event['exbv_S'], f_i)
             mag_src_sec += [mag_src_sec_tmp]
             mag_src_pri += [binary_utils.subtract_magnitudes(
                 event['%s_%s_app_S' % (photometric_system, filter_name)], mag_src_sec_tmp)]
@@ -847,25 +847,25 @@ def get_bsbl_lightcurve_parameters(events, companions, comp_idx_L, comp_idx_S, f
             filt = photometric_system+'_'+filter_name
             f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
             
-            mag_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_S]
-            if np.ma.is_masked(mag_sec):
-                mag_sec = np.nan
-            if '%s_%s_S' % (photometric_system, filter_name) in event:
-                mag_src_sec_tmp = synthetic.calc_app_mag(event['rad_S'], mag_sec, event['exbv_S'], f_i)
+            if ('m_%s_%s_app' % (photometric_system, filter_name)) in companions.columns: #synthpop case
+                mag_src_sec_tmp = companions['m_%s_%s_app' % (photometric_system, filter_name)][comp_idx_S]
+                if np.ma.is_masked(mag_src_sec_tmp): mag_src_sec_tmp = np.nan
             else:
-                mag_src_sec_tmp = mag_sec
+                mag_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_S]
+                if np.ma.is_masked(mag_sec): mag_sec = np.nan
+                mag_src_sec_tmp = synthetic.calc_app_mag(event['rad_S'], mag_sec, event['exbv_S'], f_i)
             mag_src_sec += [mag_src_sec_tmp]
             mag_src_pri += [binary_utils.subtract_magnitudes(
                 event['%s_%s_app_S' % (photometric_system, filter_name)], mag_src_sec_tmp)]
             b_sff += [event['f_blend_%s' % filter_name]]
 
             # Get dmag_Lp_Ls
-            if '%s_%s_L' % (photometric_system, filter_name) in event:  # SynthPop apparent magnitude implementation
-                magL_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_L]
-                magL_pri = event['%s_%s_L' % (photometric_system, filter_name)]
+            if ('m_%s_%s_app' % (photometric_system, filter_name)) in companions.columns:  # SynthPop apparent magnitude implementation
+                magL_sec = companions['m_%s_%s_app' % (photometric_system, filter_name)][comp_idx_L]
+                magL_pri = event['%s_%s_app_L' % (photometric_system, filter_name)]
             else:
                 magL_sec = companions['m_%s_%s' % (photometric_system, filter_name)][comp_idx_L]
-                magL_pri = event['%s_%s_app_L' % (photometric_system, filter_name)]
+                magL_pri = event['%s_%s_L' % (photometric_system, filter_name)]
             
             if np.ma.is_masked(magL_pri):
                 magL_pri = 99

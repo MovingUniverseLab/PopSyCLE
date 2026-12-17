@@ -59,6 +59,7 @@ except Exception as e:
     print(e)
     print("Failed to import SynthPop. Functionality will be limited.")
 import pdb
+import json
 
 from astropy.io.fits.verify import VerifyWarning
 filterwarnings('ignore', category=VerifyWarning, append=True)
@@ -111,6 +112,17 @@ multiplicity_list = {'None': None,
                      'MultiplicityResolvedDK': MultiplicityResolvedDK,
                      'MultiplicityResolvedOffner2023': MultiplicityResolvedOffner2023
 }
+
+# Allow numpy values to go into json format
+class NpEncoder(json.JSONEncoder):
+    def default(self, obj):
+        if isinstance(obj, np.integer):
+            return int(obj)
+        if isinstance(obj, np.floating):
+            return float(obj)
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        return super(NpEncoder, self).default(obj)
 
 ###########################################################################
 ############# Population synthesis and associated functions ###############
@@ -2219,9 +2231,6 @@ def _get_bin_edges_box(l, b, surveyArea, bin_edges_number):
     long_bin_edges : array
         Edges for the longitude binning (deg)
     """
-    # Extend the edges a bit, that's what the * 1.1 is for
-    # (to potentially catch any edge cases.)
-    # make bins of size ~1/2 arcmin
     width = np.sqrt(surveyArea)/2  # degrees
     # Define bin_edges_number, if not given in input.
     if bin_edges_number is None:
@@ -2233,7 +2242,8 @@ def _get_bin_edges_box(l, b, surveyArea, bin_edges_number):
     bin_edges_number = min(bin_edges_number, 40)
     lat_bin_edges = np.linspace(b + width, b - width,
                                 bin_edges_number)
-    long_bin_edges = np.linspace(l - width, l + width,
+    lwidth = width/np.cos(np.deg2rad(b))
+    long_bin_edges = np.linspace(l - lwidth, l + lwidth,
                                  bin_edges_number)
     # Angle wrapping for longitude
     wrap_id = np.where(long_bin_edges > 180)[0]
@@ -4497,7 +4507,6 @@ def _calc_event_cands_radius(bigpatch, timei, radius_cut):
 
     # Converts separations to milliarcseconds
     sep = (sep.to(units.mas)) / units.mas
-
     
     ##########
     # Error checking: calculate how many duplicate (l, b) pairs there are.
@@ -4577,7 +4586,7 @@ def _calc_event_cands_thetaE(bigpatch, theta_E, u, theta_frac, lens_id,
     # If there are binaries extend the search radius to theta_frac + separation between primary
     # and furthest companion.
     if binary_sep is not None:
-        theta_frac_comp = theta_frac + binary_sep
+        theta_frac_comp = theta_frac + binary_sep #/theta_E
         if np.shape(u) != np.shape(theta_frac_comp):
             print(u, theta_frac_comp)
         #print(np.shape(u), np.shape(theta_frac_comp), np.shape(theta_frac), np.shape(bigpatch['sep']))
@@ -4611,7 +4620,6 @@ def _calc_event_cands_thetaE(bigpatch, theta_E, u, theta_frac, lens_id,
         mu_lcosb_rel = sorc_table['mu_lcosb'] - lens_table['mu_lcosb']  # mas/yr
         mu_rel = np.sqrt(mu_b_rel ** 2 + mu_lcosb_rel ** 2)  # mas/yr
         t_event = np.ones(len(mu_rel), dtype=float) * timei  # days
-        
 
         # This is all the events for this l, b, time
         # Loop through the lens table and append '_L' to the end of each field
@@ -5018,7 +5026,8 @@ def _convert_photometric_99_to_nan(table, photometric_system='ubv'):
 
 def _check_refine_events(input_root, filter_dict, red_law, overwrite, output_file, 
                          hdf5_file_comp, legacy, seed, filter_name=None, photometric_system=None,
-                         n_proc=1, multi_proc=True, theta_frac=None):
+                         n_proc=1, multi_proc=True, theta_frac=None,
+                         source_mag_lim=None, f_blend_lim=None):
     """
     Checks that the inputs of refine_events are valid
 
@@ -5134,7 +5143,32 @@ def _check_refine_events(input_root, filter_dict, red_law, overwrite, output_fil
     if theta_frac is not None:
         if not (isinstance(theta_frac, int) or isinstance(theta_frac, float)):
             raise Exception('theta_frac (%s) must be None, int, or float.' % str(theta_frac))
-
+    
+    if source_mag_lim is not None:
+        if not (isinstance(source_mag_lim, dict)):
+            raise Exception('source_mag_lim must be None or dict e.g. {\'f146\':30}.')
+        for key,val in source_mag_lim.items():
+            if not (isinstance(val, float) or isinstance(val, int)):
+                raise Exception('source_mag_lim for a filter must be float or int e.g. {\'f146\': 30}.')
+            if filter_name is not None:
+                if filter_name != key:
+                    raise Exception(f'source_mag_lim {key} does not match filter_name.')
+            elif filter_dict is not None:
+                if not np.any([(key in filter_set) for filter_set in filter_dict.values()]):
+                    raise Exception(f'source_mag_lim filter {key} not in filter_dict.')
+    if f_blend_lim is not None:
+        if not (isinstance(f_blend_lim, dict)):
+            raise Exception('f_blend_lim must be None or dict e.g. {\'f146\':0.001}.')
+        for key,val in f_blend_lim.items():
+            if not (isinstance(val, float) or isinstance(val, int)):
+                raise Exception('f_blend_lim for a filter must be float or int e.g. {\'f146\': 0.001}.')
+            if filter_name is not None:
+                if filter_name != key:
+                    raise Exception(f'f_blend_lim {key} does not match filter_name.')
+            elif filter_dict is not None:
+                if not np.any([(key in filter_set) for filter_set in filter_dict.values()]):
+                    raise Exception(f'f_blend_lim filter {key} not in filter_dict.')
+            
     # Check to see that the filter dictionary, and red_law are valid
     if (filter_name is not None) and (photometric_system is not None):
         filter_dict = {}
@@ -5172,7 +5206,8 @@ def _check_refine_events(input_root, filter_dict, red_law, overwrite, output_fil
 
 def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_name = None, photometric_system = None,
                   overwrite=False, output_file='default', hdf5_file_comp=None, legacy = False, seed = None, 
-                  galactic_model_code = 'galaxia', n_proc=1, multi_proc=True, theta_frac=None):
+                  galactic_model_code = 'galaxia', n_proc=1, multi_proc=True, theta_frac=None,
+                  source_mag_lim=None, f_blend_lim=None):
     """
     Takes the output Astropy table from calc_events, and from that
     calculates the time of closest approach. Will also return source-lens
@@ -5266,10 +5301,11 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
     # Error handling/complaining if input types are not right.
     _check_refine_events(input_root, filter_dict, red_law, overwrite, output_file, hdf5_file_comp,
                          legacy, seed, filter_name=filter_name, photometric_system=photometric_system,
-                         n_proc=n_proc, multi_proc=multi_proc, theta_frac=theta_frac)
+                         n_proc=n_proc, multi_proc=multi_proc, theta_frac=theta_frac,
+                         source_mag_lim=source_mag_lim, f_blend_lim=f_blend_lim)
 
     if galactic_model_code == "synthpop":
-        print("Warning: red_law is not used in SynthPop.")
+        print("Warning: red_law is not used in SynthPop if apparent mags are provided.")
         red_law = ""
     
     if (filter_name is not None) & (photometric_system is not None):
@@ -5333,7 +5369,10 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
     # Only keep events with luminous sources
     for system in filter_dict:
         for filters in filter_dict[system]:
-            event_tab = event_tab[~np.isnan(event_tab[system + '_' + filters + '_S'])]
+            if (system + '_' + filters + '_S') in event_tab.columns:
+                event_tab = event_tab[~np.isnan(event_tab[system + '_' + filters + '_S'])]
+            else:
+                event_tab = event_tab[~np.isnan(event_tab[system + '_' + filters + '_app_S'])]
 
     # Grab the obs_time from the calc_events log
     with open(calc_events_log_file, 'r') as my_file:
@@ -5408,8 +5447,24 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
         # Add stuff to event_tab... shouldn't have any direct outputs
         for system in filter_dict:
             for filters in filter_dict[system]:
-                _calc_observables(filters, red_law, event_tab, blend_tab, system, galactic_model_code)
+                _calc_observables(filters, red_law, event_tab, blend_tab, system)
                 print(event_tab)
+                
+        # Cut on blending and source magnitude, if relevant
+        if source_mag_lim is not None:
+            for system in filter_dict:
+                for filter in filter_dict[system]:
+                    if filter in source_mag_lim:
+                        col = f'{system}_{filter}_app_S'
+                        event_tab = event_tab[event_tab[col]<=source_mag_lim[filter]]
+            print(f'Candidate events after source mag cut: {len(event_tab)}')
+        if f_blend_lim is not None:
+            for system in filter_dict:
+                for filter in filter_dict[system]:
+                    if filter in f_blend_lim:
+                        col = f'f_blend_{filter}'
+                        event_tab = event_tab[event_tab[col]>=f_blend_lim[filter]]
+            print(f'Candidate events after blending cut: {len(event_tab)}')
 
         # Relative parallax
         pi_rel = event_tab['rad_L'] ** -1 - event_tab['rad_S'] ** -1
@@ -5711,7 +5766,7 @@ def calc_distance(event_tab, time):
     return sign*u
 
 
-def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system='ubv', galactic_model_code="galaxia"):
+def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system='ubv'):
     """
     Given the absolute magnitudes of a bunch of things,
     calculate their blended apparent magnitude and flux.
@@ -5722,7 +5777,7 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
     red_law is Damineli16, Schlegel99, etc.
     """
 
-    if galactic_model_code == "galaxia":
+    if (photometric_system + '_' + filter_name + '_app_N') not in blend_tab:
         f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
     
         # Calculate apparent magnitudes
@@ -5730,8 +5785,8 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
                              blend_tab[photometric_system + '_' + filter_name + '_N'],
                              blend_tab['exbv_N'], f_i)
         
-    if galactic_model_code == "synthpop":
-        app_N = blend_tab[photometric_system + '_' + filter_name + '_N']  # SynthPop: apparent magnitudes
+    else: # If we have app mags from SynthPop
+        app_N = blend_tab[photometric_system + '_' + filter_name + '_app_N']  # SynthPop: apparent magnitudes
 
     # Convert absolute magnitudes to fluxes, and fix bad values
     flux_N = 10 ** (app_N / -2.5)
@@ -5755,7 +5810,7 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
     return app_blended, flux_N_tot, cent_l, cent_b
 
 
-def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_system='ubv', galactic_model_code = 'galaxia'):
+def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_system='ubv'):
     """
     Calculate a bunch of observable quantities we get out from microlensing
 
@@ -5769,28 +5824,20 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
 
     """
 
-    if galactic_model_code == 'galaxia':
+    if (photometric_system + '_' + filter_name + '_app_S') not in event_tab.columns:
         f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
-    # Calculate apparent magnitude of lens and source, and fix bad values
+        # Calculate apparent magnitude of lens and source, and fix bad values
         app_S = calc_app_mag(event_tab['rad_S'],
                              event_tab[photometric_system + '_' + filter_name + '_S'],
                              event_tab['exbv_S'], f_i)
         app_L = calc_app_mag(event_tab['rad_L'],
                              event_tab[photometric_system + '_' + filter_name + '_L'],
                              event_tab['exbv_L'], f_i)
-
         event_tab[photometric_system + '_' + filter_name + '_app_S'] = app_S
         event_tab[photometric_system + '_' + filter_name + '_app_L'] = app_L
-    
-    else:
-        app_S = event_tab[photometric_system + '_' + filter_name + '_S']  # SynthPop: apparent magnitudes
-        app_L = event_tab[photometric_system + '_' + filter_name + '_L']
-
-        event_tab.rename_column(photometric_system + '_' + filter_name + '_S', photometric_system + '_' + filter_name + '_app_S')
-        event_tab.rename_column(photometric_system + '_' + filter_name + '_L', photometric_system + '_' + filter_name + '_app_L')
-
-    # event_tab[photometric_system + '_' + filter_name + '_app_S'] = app_S
-    # event_tab[photometric_system + '_' + filter_name + '_app_L'] = app_L
+    else: # If we have app mags from SynthPop 
+        app_S = event_tab[photometric_system + '_' + filter_name + '_app_S']
+        app_L = event_tab[photometric_system + '_' + filter_name + '_app_L']
 
     # Convert absolute magnitude to fluxes, and fix bad values
     flux_L = 10 ** (app_L / -2.5)
@@ -5854,8 +5901,7 @@ def _calc_observables(filter_name, red_law, event_tab, blend_tab, photometric_sy
             app_blended, flux_N_tot, cent_l, cent_b = calc_blend_and_centroid(filter_name,
                                                                               red_law,
                                                                               blend_tab[start:end],
-                                                                              photometric_system,
-                                                                             galactic_model_code=galactic_model_code)
+                                                                              photometric_system)
             flux_N[pp] = flux_N_tot
             event_tab['cent_glon_' + filter_name + '_N'][pp] = cent_l
             event_tab['cent_glat_' + filter_name + '_N'][pp] = cent_b
@@ -6233,7 +6279,7 @@ def _check_refine_binary_events(events, companions,
                                 filter_dict,
                                 overwrite, output_file,
                                 save_phot, phot_dir, n_proc, multi_proc,
-                                zip_phot):
+                                batch_phot, n_per_batch_phot):
     """
     Checks that the inputs of refine_binary_events are valid
 
@@ -6278,8 +6324,11 @@ def _check_refine_binary_events(events, companions,
         instead there is just a for-loop to generate and analyze the lightcurves.
         If multi_proc == False, n_proc must = 1.
             
-    zip_phot : bool
-        If set to True, zips the saved photometry
+    batch_phot : bool
+        For efficiency, optionally save binary light curves in batched h5 files
+
+    n_per_batch_phot : int
+        Approximate number of light curves to save per h5 batch file
     """
 
     if not isinstance(events, str):
@@ -6305,9 +6354,12 @@ def _check_refine_binary_events(events, companions,
     if not isinstance(save_phot, bool):
         raise Exception('save_phot (%s) must be a boolean.' % str(save_phot))
         
-    if not isinstance(zip_phot, bool):
-        raise Exception('zip_phot (%s) must be a boolean.' % str(save_phot))
-        
+    if not isinstance(batch_phot, bool):
+        raise Exception('batch_phot (%s) must be a boolean.' % str(save_phot))
+    if (batch_phot and not isinstance(n_per_batch_phot, int)) or \
+        (batch_phot and (n_per_batch_phot<1)):
+        raise Exception('if batch_phot==True, n_per_batch_phot (%s) must be a positive int.' % str(save_phot))
+
     if not isinstance(phot_dir, str):
         if not isinstance(phot_dir, type(None)):
             raise Exception('phot_dir (%s) must be a string or None.' % str(phot_dir))
@@ -6349,7 +6401,7 @@ def refine_binary_events(events, companions, filter_dict,
                          overwrite = False, output_file = 'default',
                          save_phot = False, phot_dir = None,
                          n_proc = 1, multi_proc = True,
-                         zip_phot=False):
+                         batch_phot = False, n_per_batch_phot=1000):
     """
     Takes the output Astropy table from refine_events 
     (both primaries and companions) and from that calculates 
@@ -6402,6 +6454,12 @@ def refine_binary_events(events, companions, filter_dict,
         instead there is just a for-loop to generate and analyze the lightcurves.
         If multi_proc == False, n_proc must = 1.
         Default is True.
+            
+    batch_phot : bool
+        For efficiency, optionally save binary light curves in batched h5 files
+
+    n_per_batch_phot : int
+        Approximate number of light curves to save per h5 batch file
     
     Returns
     -------
@@ -6432,8 +6490,7 @@ def refine_binary_events(events, companions, filter_dict,
                          filter_dict,
                          overwrite, output_file,
                          save_phot, phot_dir, n_proc, multi_proc,
-                         zip_phot)
-        
+                         batch_phot, n_per_batch_phot)
 
     event_table = Table.read(events)
     comp_table = Table.read(companions)
@@ -6452,8 +6509,12 @@ def refine_binary_events(events, companions, filter_dict,
         comp_table.rename_column('m_ukirt_K', 'm_ubv_K')
 
     event_table['f_blend_%s' % filter_name] = event_table['f_blend_%s' % filter_name] # None of these should be nan
-    if type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == np.ma.core.MaskedArray or type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == MaskedColumn:
-        comp_table['m_%s_%s' % (photometric_system, filter_name)] = comp_table['m_%s_%s' % (photometric_system, filter_name)].filled(np.nan) 
+    if ('m_%s_%s_app' % (photometric_system, filter_name)) in comp_table.columns:
+        if type(comp_table['m_%s_%s_app' % (photometric_system, filter_name)]) == np.ma.core.MaskedArray or type(comp_table['m_%s_%s_app' % (photometric_system, filter_name)]) == MaskedColumn:
+            comp_table['m_%s_%s+app' % (photometric_system, filter_name)] = comp_table['m_%s_%s_app' % (photometric_system, filter_name)].filled(np.nan) 
+    else:
+        if type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == np.ma.core.MaskedArray or type(comp_table['m_%s_%s' % (photometric_system, filter_name)]) == MaskedColumn:
+            comp_table['m_%s_%s' % (photometric_system, filter_name)] = comp_table['m_%s_%s' % (photometric_system, filter_name)].filled(np.nan) 
     
     event_table.add_column( Column(np.zeros(len(event_table), dtype=float), name='n_peaks') )
     event_table.add_column( Column(np.zeros(len(event_table), dtype=float), name='bin_delta_m') )
@@ -6465,8 +6526,9 @@ def refine_binary_events(events, companions, filter_dict,
     event_table.add_column( Column(np.full(len(event_table), np.nan, dtype=float), name='asymmetry') )
     
     lightcurve_table = Table(names=('obj_id_L', 'obj_id_S', 'companion_id_L', 'companion_id_S', 'class', 'n_peaks', 'bin_delta_m', 
-                                     'tE_sys', 'tE_primary', 'primary_t', 'avg_t', 'std_t', 'asymmetry', 'mp_rows', 'used_lightcurve'),
-                            dtype = (int, int, float, float, str, float, float, float, float, float, float, float, float, dict, bool))
+                                     'tE_sys', 'tE_primary', 'primary_t', 'avg_t', 'std_t', 'asymmetry', 'mp_rows', 'used_lightcurve',
+                                     'batch_number'),
+                            dtype = (int, int, float, float, str, float, float, float, float, float, float, float, float, dict, bool, int))
     
     # This table is for events with more than one peak to characterize those peaks
     # comp_id is position of companion in companion table for reference
@@ -6495,7 +6557,8 @@ def refine_binary_events(events, companions, filter_dict,
     
     inputs = np.empty(multiples_lightcurves, dtype = object)
     
-    for i in range(len(grouped_comps.groups)):
+    n_groups = len(grouped_comps.groups)
+    for i in range(n_groups):
         obj_id_L = grouped_comps.groups.keys[i][0]
         obj_id_S = grouped_comps.groups.keys[i][1]
         obj_id_L_S = (obj_id_L, obj_id_S)
@@ -6504,21 +6567,38 @@ def refine_binary_events(events, companions, filter_dict,
                      filter_dict, red_law, save_phot, phot_dir, overwrite] 
     
     if multi_proc:
-        results = pool.starmap(one_lightcurve_analysis, inputs)
+        if batch_phot:
+            n_batches = int(np.ceil(n_groups/n_per_batch_phot))
+            n_batches = np.maximum(n_proc, n_batches)
+            batched_inputs = list(enumerate(np.array_split(inputs, n_batches)))
+            result_batches = pool.starmap(batch_lightcurve_analysis, batched_inputs)
+            results = list(itertools.chain.from_iterable(result_batches))
+        else:
+            results = pool.starmap(one_lightcurve_analysis, inputs)
         # Multi-Threaded: clean up pool
         pool.close()
         pool.join()
-    elif multi_proc == False:
+    else:
         results = np.zeros(len(inputs), dtype=object)
-        for i, input in enumerate(inputs):
-            results[i] = one_lightcurve_analysis(*input)
+        if batch_phot:
+            n_batches = int(np.ceil(n_groups/n_per_batch_phot))
+            batched_inputs = list(enumerate(np.array_split(inputs, n_batches)))
+            n_done = 0
+            for batched_input in batched_inputs:
+                idx_last = n_done + len(batched_input[1])
+                res = batch_lightcurve_analysis(*batched_input)
+                results[n_done:idx_last] = res
+                n_done = idx_last
+            pass
+        else:
+            for i, input in enumerate(inputs):
+                results[i] = one_lightcurve_analysis(*input)
     
     result_keys = list(results[0][0][0].keys())
     for i in range(len(grouped_comps.groups)):
         obj_id_L = grouped_comps.groups.keys[i][0]
         obj_id_S = grouped_comps.groups.keys[i][1]
         obj_id_L_S = (obj_id_L, obj_id_S)
-        print('saving info for', obj_id_L_S)
         for result in results[i]:
             if result[0]['used_lightcurve'] == 1:
                 for key in result_keys:
@@ -6608,18 +6688,7 @@ def refine_binary_events(events, companions, filter_dict,
      
     line14 = '\n'
     if save_phot == True:
-        if not zip_phot:
-            line14 = phot_dir + ' : directiory of photometry'
-        else:
-            try:
-                subprocess.run(f"tar -czvf {phot_dir}.tar.gz -C {phot_dir} . && rm -rf {phot_dir}",
-                           shell=True)
-                line14 = phot_dir + '.tar.gz : zip of photometry directory'
-                print("gzipped light curves")
-            except:
-                print("FAILED TO ZIP bin_phot directory")
-                line14 = phot_dir + ' : directiory of photometry'
-       
+        line14 = phot_dir + ' : directiory of photometry'
     
     with open(log_name, 'w') as out:
         out.writelines([line0, dash_line, line1, line2, line3, line3p5, empty_line,
@@ -6632,7 +6701,8 @@ def refine_binary_events(events, companions, filter_dict,
 
 def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S,
                             filter_dict, red_law,
-                            save_phot = False, phot_dir = None, overwrite = False):
+                            save_phot = False, phot_dir = None, overwrite = False,
+                            phot_batch_file=None, phot_batch_file_idx=-1):
     """
     Generate BAGLE model, photometry, and generate binary lightcurve parameters.
     
@@ -6727,13 +6797,15 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
                     mod = None
                     ecc_ann_convergence_fail = True
                 param_dict = lightcurve_parameter_gen(mod, model_parameter_dict, np.array([global_comp_idx_L, global_comp_idx_S]), 
-                                                      obj_id_L, obj_id_S, ecc_ann_convergence_fail, name, save_phot, phot_dir, overwrite)
+                                                      obj_id_L, obj_id_S, ecc_ann_convergence_fail, name, save_phot, phot_dir, overwrite,
+                                                      phot_batch_file, phot_batch_file_idx)
                 lightcurve_dict = {'obj_id_L' : obj_id_L, 'obj_id_S' : obj_id_S, 'companion_id_L' : comp_table_rows['companion_idx'][comp_idx_L], 
-                                   'companion_id_S' : comp_table_rows['companion_idx'][comp_idx_S], 'class' : event_type}
+                                   'companion_id_S' : comp_table_rows['companion_idx'][comp_idx_S], 'class' : event_type,
+                                   'batch_number': phot_batch_file_idx}
                 lightcurve_parameters.append([param_dict, lightcurve_dict])
                 
             del global_comp_idx_S, global_comp_idx_L, param_dict,
-            lightcurve_dict, model, model_parameter_dict, name
+            #lightcurve_dict, model, model_parameter_dict, name
             
         del comp_idxs_S, comp_idxs_L
                 
@@ -6751,13 +6823,14 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
                 mod = None
                 ecc_ann_convergence_fail = True
             param_dict = lightcurve_parameter_gen(mod, model_parameter_dict, np.array([global_comp_idx]), obj_id_L, obj_id_S, ecc_ann_convergence_fail,
-                                                  name, save_phot, phot_dir, overwrite)
+                                                  name, save_phot, phot_dir, overwrite, phot_batch_file, phot_batch_file_idx)
             lightcurve_dict = {'obj_id_L' : obj_id_L, 'obj_id_S' : obj_id_S, 'companion_id_L' : comp_table_rows['companion_idx'][comp_idx], 
-                                   'companion_id_S' : np.nan, 'class' : event_type}
+                                   'companion_id_S' : np.nan, 'class' : event_type,
+                                   'batch_number': phot_batch_file_idx}
             lightcurve_parameters.append([param_dict, lightcurve_dict])
             
             del global_comp_idx, param_dict,
-            lightcurve_dict, model, model_parameter_dict, name
+            #lightcurve_dict, model, model_parameter_dict, name
     
     elif event_type == 'BSPL':
         for comp_idx in range(len(comp_table_rows)):
@@ -6773,13 +6846,14 @@ def one_lightcurve_analysis(event_table_row, comp_table_rows, obj_id_L, obj_id_S
                 mod = None
                 ecc_ann_convergence_fail = True
             param_dict = lightcurve_parameter_gen(mod, model_parameter_dict, np.array([global_comp_idx]), obj_id_L, obj_id_S, ecc_ann_convergence_fail,
-                                                  name, save_phot, phot_dir, overwrite)
+                                                  name, save_phot, phot_dir, overwrite, phot_batch_file, phot_batch_file_idx)
             lightcurve_dict = {'obj_id_L' : obj_id_L, 'obj_id_S' : obj_id_S, 'companion_id_L' : np.nan,
-                                   'companion_id_S' : comp_table_rows['companion_idx'][comp_idx], 'class' : event_type}
+                                   'companion_id_S' : comp_table_rows['companion_idx'][comp_idx], 'class' : event_type,
+                                   'batch_number': phot_batch_file_idx}
             lightcurve_parameters.append([param_dict, lightcurve_dict])
 
             del global_comp_idx, param_dict,
-            lightcurve_dict, model, model_parameter_dict, name
+            #lightcurve_dict, model, model_parameter_dict, name
 
     # If multiple lightcurves were generated (i.e. for triples)
     # then take the lightcurve with the highest delta_m.
@@ -6834,7 +6908,8 @@ def model_param_dict2fits_header(model_parameter_dict, phot_dir, name):
     return
 
 def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, obj_id_S, ecc_ann_convergence_fail = False,
-                             name=None, save_phot=False, phot_dir=None, overwrite=False):
+                             name=None, save_phot=False, phot_dir=None, overwrite=False,
+                             phot_batch_file=None, phot_batch_file_idx=-1):
     """
     Find the parameters
     
@@ -6926,11 +7001,20 @@ def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, o
         phot = model.get_photometry(dt)
 
     if save_phot == True:
-        if not os.path.exists(phot_dir):
-            os.makedirs(phot_dir)
-        foo = Table((dt, phot), names=['time', 'phot'])
-        foo.write(phot_dir + '/' + name + '_phot.fits', overwrite=overwrite)
-        model_param_dict2fits_header(model_parameter_dict, phot_dir, name)
+        if phot_batch_file is None:
+            if not os.path.exists(phot_dir):
+                os.makedirs(phot_dir)
+            foo = Table((dt, phot), names=['time', 'phot'])
+            foo.write(phot_dir + '/' + name + '_phot.fits', overwrite=overwrite)
+            model_param_dict2fits_header(model_parameter_dict, phot_dir, name)
+        else:
+            # if (name in phot_batch_file) and overwrite:
+            #     del phot_batch_file[name]
+            # grp.create_dataset(f"{name}/time", data=dt)
+            # grp.create_dataset(f"{name}/phot", data=phot)
+            # grp.create_dataset(f"{name}/model_params", data=json.dumps(model_parameter_dict, separators=(",", ":"), cls=NpEncoder).encode("utf-8"))
+            model_params_str = json.dumps(model_parameter_dict, separators=(",", ":"), cls=NpEncoder).encode("utf-8")
+            phot_batch_file['lightcurves'][phot_batch_file_idx] = (name,dt,phot,model_params_str)
 
     #because this is magnitudes max(phot) is baseline and min(phot) is peak
     #baseline 2000tE away get_photometry
@@ -7021,7 +7105,41 @@ def lightcurve_parameter_gen(model, model_parameter_dict, comp_idxs, obj_id_L, o
             
         param_dict['mp_rows'] = rows
         
-    return param_dict
+    return param_dict        
+        
+def batch_lightcurve_analysis(batch_idx, inputs):
+    """
+    Wrapper for one_lightcurve_analysis for
+    to save the files in a more efficient batched format
+    """
+    phot_batch_file=None
+    save_batch_file = inputs[0][-3]
+    if save_batch_file:
+        phot_dir = inputs[0][-2]
+        if not os.path.exists(phot_dir):
+            os.makedirs(phot_dir)
+        phot_dtype = np.dtype([
+            ("name", h5py.string_dtype(encoding="utf-8")),
+            ("time", np.float64, (5000,)),
+            ("phot", np.float64, (5000,)),  # Nested 1D sub-array of shape (3,)
+            ("model_params", h5py.string_dtype(encoding="utf-8"))        # Complex number field
+        ])
+        phot_batch_file = h5py.File(phot_dir+f'/batch_{batch_idx}.h5','w')
+        phot_batch_file.create_dataset(
+            'lightcurves',
+            shape=(np.sum([len(x[1]) for x in inputs]),),
+            dtype=phot_dtype,
+        )
+
+    results = []
+    for idx, event in enumerate(inputs):
+        results.append(one_lightcurve_analysis(*event, phot_batch_file=phot_batch_file, phot_batch_file_idx=idx))
+
+    if save_batch_file:
+        phot_batch_file.close()
+
+    return results
+    
 
 ##################################################################
 ############ Reading/writing and format functions  ###############
