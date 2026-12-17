@@ -2231,9 +2231,6 @@ def _get_bin_edges_box(l, b, surveyArea, bin_edges_number):
     long_bin_edges : array
         Edges for the longitude binning (deg)
     """
-    # Extend the edges a bit, that's what the * 1.1 is for
-    # (to potentially catch any edge cases.)
-    # make bins of size ~1/2 arcmin
     width = np.sqrt(surveyArea)/2  # degrees
     # Define bin_edges_number, if not given in input.
     if bin_edges_number is None:
@@ -2245,7 +2242,8 @@ def _get_bin_edges_box(l, b, surveyArea, bin_edges_number):
     bin_edges_number = min(bin_edges_number, 40)
     lat_bin_edges = np.linspace(b + width, b - width,
                                 bin_edges_number)
-    long_bin_edges = np.linspace(l - width, l + width,
+    lwidth = width/np.cos(np.deg2rad(b))
+    long_bin_edges = np.linspace(l - lwidth, l + lwidth,
                                  bin_edges_number)
     # Angle wrapping for longitude
     wrap_id = np.where(long_bin_edges > 180)[0]
@@ -6493,7 +6491,6 @@ def refine_binary_events(events, companions, filter_dict,
                          overwrite, output_file,
                          save_phot, phot_dir, n_proc, multi_proc,
                          batch_phot, n_per_batch_phot)
-        
 
     event_table = Table.read(events)
     comp_table = Table.read(companions)
