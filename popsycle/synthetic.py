@@ -40,6 +40,7 @@ from distutils import spawn
 from popsycle import ebf
 from popsycle.filters import transform_ubv_to_ztf, transform_ubv_to_rubin, transform_ubv_to_roman
 from popsycle import utils
+from popsycle.synthpop_utils import rotate_deltas_to_lb
 import astropy.units as unit
 import astropy.constants as const
 from popsycle import orbits
@@ -650,17 +651,17 @@ def process_location_popsycle(
             surveyArea *= (180/np.pi)**2
 
         # Calculate bin edges
-        _, lat_bin_edges, long_bin_edges = _get_bin_edges_box(latitude, longitude, surveyArea, bin_edges_number)
+        bin_width, lat_bin_centers, long_bin_centers = _get_bin_centers_box(latitude, longitude, surveyArea, bin_edges_number)
 
-        # Create h5files
+        # Write h5files
         if model.parms.multiplicity_kwargs != None:
             with h5py.File(f"{output_root}_companions.h5", 'w') as h5file:
-                h5file['lat_bin_edges'] = lat_bin_edges
-                h5file['long_bin_edges'] = long_bin_edges
+                h5file['long_bin_centers'] = long_bin_centers
+                h5file['lat_bin_centers'] = lat_bin_centers
 
         with h5py.File(f"{output_root}.h5", 'w') as h5file:
-            h5file['lat_bin_edges'] = lat_bin_edges
-            h5file['long_bin_edges'] = long_bin_edges
+            h5file['long_bin_centers'] = long_bin_centers
+            h5file['lat_bin_centers'] = lat_bin_centers
 
         # Run field generation for each subfield
         index = 0
@@ -674,17 +675,14 @@ def process_location_popsycle(
                 params_file.write(f"seed {model.parms.random_seed}\n")
                 params_file.write(lines)
 
-        for i in range(len(lat_bin_edges)-1):
-            for j in range(len(long_bin_edges)-1):
-
-                l_deg=(long_bin_edges[i]+long_bin_edges[i+1])/2
-                b_deg=(lat_bin_edges[j]+lat_bin_edges[j+1])/2
-                field_scale=np.abs(long_bin_edges[i] - long_bin_edges[i+1])
-
-                popsycle_df, popsycle_bin_df = model.process_location(l_deg=(long_bin_edges[i]+long_bin_edges[i+1])/2,
-                                                                  b_deg=(lat_bin_edges[j]+lat_bin_edges[j+1])/2,
+        n_bins = int(np.round(np.sqrt(len(long_bin_centers))))
+        i=0
+        for ll in range(n_bins):
+            for bb in range(n_bins):
+                popsycle_df, popsycle_bin_df = model.process_location(l_deg=long_bin_centers[i],
+                                                                  b_deg=lat_bin_centers[i],
                                                                   field_shape=field_shape,
-                                                                  field_scale=np.abs(long_bin_edges[i] - long_bin_edges[i+1]),
+                                                                  field_scale=bin_width,
                                                                   field_scale_unit=field_scale_unit,
                                                                   save_data=False)
 
@@ -696,13 +694,14 @@ def process_location_popsycle(
 
                 popsycle_dataset = {}
                 popsycle_bin_dataset = {}
-                popsycle_dataset[f"l{str(i)}b{str(j)}"] = popsycle_df
-                popsycle_bin_dataset[f"l{str(i)}b{str(j)}"]=popsycle_bin_df
+                popsycle_dataset[f"l{str(ll)}b{str(bb)}"] = popsycle_df
+                popsycle_bin_dataset[f"l{str(ll)}b{str(bb)}"]=popsycle_bin_df
 
                 if model.parms.multiplicity_kwargs != None:
-                    _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, popsycle_bin_dataset, f"{output_root}_companions")
+                    _bin_lb_hdf5_lists(lat_bin_centers, long_bin_centers, popsycle_bin_dataset, f"{output_root}_companions")
         
-                _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, popsycle_dataset, output_root)
+                _bin_lb_hdf5_lists(lat_bin_centers, long_bin_centers, popsycle_dataset, output_root)
+                i+=1
 
         print(f"PopSyCLE formatted output saved in {output_root}.h5")
 
@@ -803,17 +802,17 @@ def process_location_popsycle_parallel(
         output_root = os.path.join(output_location, name_for_output)
 
         # Calculate bin edges
-        _, lat_bin_edges, long_bin_edges = _get_bin_edges_box(latitude, longitude, surveyArea, bin_edges_number)
+        bin_width, lat_bin_centers, long_bin_centers = _get_bin_centers_box(latitude, longitude, surveyArea, bin_edges_number)
 
         # Write h5files
         if model.parms.multiplicity_kwargs != None:
             with h5py.File(f"{output_root}_companions.h5", 'w') as h5file:
-                h5file['lat_bin_edges'] = lat_bin_edges
-                h5file['long_bin_edges'] = long_bin_edges
+                h5file['long_bin_centers'] = long_bin_centers
+                h5file['lat_bin_centers'] = lat_bin_centers
 
         with h5py.File(f"{output_root}.h5", 'w') as h5file:
-            h5file['lat_bin_edges'] = lat_bin_edges
-            h5file['long_bin_edges'] = long_bin_edges
+            h5file['long_bin_centers'] = long_bin_centers
+            h5file['lat_bin_centers'] = lat_bin_centers
 
         # Multiprocessing arguments
         index = 0
@@ -823,16 +822,13 @@ def process_location_popsycle_parallel(
         coords_list = []
         edge_pairs = []
         
-        for i in range(len(lat_bin_edges)-1):
-            for j in range(len(long_bin_edges)-1):
-
-                _l_deg=(long_bin_edges[i]+long_bin_edges[i+1])/2
-                _b_deg=(lat_bin_edges[j]+lat_bin_edges[j+1])/2
-                field_scale=np.abs(long_bin_edges[i] - long_bin_edges[i+1])
-
-                coords_tuple = (_l_deg, _b_deg, field_scale, field_shape, field_scale_unit, i, j, name_for_output, kwargs)
-                
+        n_bins = int(np.round(np.sqrt(len(long_bin_centers))))
+        i=0
+        for ll in range(n_bins):
+            for bb in range(n_bins):
+                coords_tuple = (long_bin_centers[i], lat_bin_centers[i], bin_width, field_shape, field_scale_unit, ll, bb, name_for_output, kwargs)
                 edge_pairs.append(coords_tuple)
+                i+=1
 
         pool = Pool(processes=proc_num, initializer=init_model, initargs=(config_file, args, kwargs,)) # Open multiprocessing pool
         
@@ -857,9 +853,9 @@ def process_location_popsycle_parallel(
             popsycle_bin_list[f"l{str(set[4])}b{str(set[5])}"]= companion_df  # Companions dataframe
 
             if model.parms.multiplicity_kwargs != None:
-                _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, popsycle_bin_list, f"{output_root}_companions")
+                _bin_lb_hdf5_lists(lat_bin_centers, long_bin_centers, popsycle_bin_list, f"{output_root}_companions")
                 
-            _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, popsycle_list, output_root)
+            _bin_lb_hdf5_lists(lat_bin_centers, long_bin_centers, popsycle_list, output_root)
             
         if os.path.exists(output_root + '_synthpop_params.txt'):
                 with open(output_root + '_synthpop_params.txt', 'r') as params_file:
@@ -2195,7 +2191,7 @@ def _get_bin_edges(l, b, surveyArea, bin_edges_number):
     long_bin_edges[wrap_id] -= 360
     return bin_edges_number, lat_bin_edges, long_bin_edges
 
-def _get_bin_edges_box(l, b, surveyArea, bin_edges_number):
+def _get_bin_centers_box(l, b, surveyArea, bin_edges_number):
     """
     
     Parameters
@@ -2219,17 +2215,14 @@ def _get_bin_edges_box(l, b, surveyArea, bin_edges_number):
     
     Returns
     --------
-    bin_edges_number : int
-        Modified number of edges for the bins.
-        If bin_edges_number = None
-            The widths fo the bins are set to 1/2 an arcmin
-        Bin numbers are set to at least 3 bins.
+    bin_width : int
+        angular width of square bins (deg)
         
-    lat_bin_edges : array
-        Edges for the latitude binning (deg)
+    lat_bin_centers : array
+        Centers for the latitude binning (deg)
 
-    long_bin_edges : array
-        Edges for the longitude binning (deg)
+    lon_bin_centers : array
+        Centers for the longitude binning (deg)
     """
     width = np.sqrt(surveyArea)/2  # degrees
     # Define bin_edges_number, if not given in input.
@@ -2240,16 +2233,23 @@ def _get_bin_edges_box(l, b, surveyArea, bin_edges_number):
     bin_edges_number = max(bin_edges_number, 3)
     # Make sure we have don't have too many bin edges (max is 40)
     bin_edges_number = min(bin_edges_number, 40)
-    lat_bin_edges = np.linspace(b + width, b - width,
-                                bin_edges_number)
-    lwidth = width/np.cos(np.deg2rad(b))
-    long_bin_edges = np.linspace(l - lwidth, l + lwidth,
-                                 bin_edges_number)
-    # Angle wrapping for longitude
-    wrap_id = np.where(long_bin_edges > 180)[0]
-    long_bin_edges[wrap_id] -= 360
 
-    return bin_edges_number, lat_bin_edges, long_bin_edges
+    # Get deltas from center
+    delta_bin_edges = np.linspace(-width, width, bin_edges_number)
+    delta_bin_centers = (delta_bin_edges[:-1] + delta_bin_edges[1:])/2
+    dlon_grid, dlat_grid = np.meshgrid(delta_bin_centers, delta_bin_centers, indexing='ij')
+    dlon_flat = dlon_grid.ravel()
+    dlat_flat = dlat_grid.ravel()
+
+    # Turn into real coordinates on-sky
+    lat_bin_centers, lon_bin_centers = rotate_deltas_to_lb(l, b, 
+                            dlon_flat, dlat_flat)
+
+    # # Angle wrapping for longitude
+    wrap_id = np.where(lon_bin_centers > 180)[0]
+    lon_bin_centers[wrap_id] -= 360
+
+    return width*2/(bin_edges_number-1), lat_bin_centers, lon_bin_centers
 
 
 def _make_co_dict(log_age,
@@ -2723,18 +2723,17 @@ def _bin_lb_hdf5(lat_bin_edges, long_bin_edges, obj_arr, output_root, companion_
 
     return
 
-def _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, obj_arr, output_root, companion_obj_arr = None):
+def _bin_lb_hdf5_lists(lat_bin_centers, long_bin_centers, obj_arr, output_root, companion_obj_arr = None):
     """
-    Given stars and compact objects, sort them into latitude and
-    longitude bins. Save each latitude and longitude bin, and the edges that
+    Here, data is pre-binned. Save each latitude and longitude bin, and the centers that
     define the latitude and longitude bins, as datasets in a compound type hdf5 file.
 
     Parameters
     -----------
-    lat_bin_edges : array
+    lat_bin_centers : array
         Edges for the latitude binning (deg)
 
-    long_bin_edges : array
+    long_bin_centers : array
         Edges for the longitude binning (deg)
 
     obj_arr : array or None
@@ -2775,8 +2774,9 @@ def _bin_lb_hdf5_lists(lat_bin_edges, long_bin_edges, obj_arr, output_root, comp
 
     if len(obj_arr) > 1:
         
-        for ll in range(len(long_bin_edges) - 1):
-            for bb in range(len(lat_bin_edges) - 1):
+        n_bins = int(np.round(np.sqrt(len(long_bin_centers))))
+        for ll in range(n_bins):
+            for bb in range(n_bins):
                 # Open our HDF5 file for reading and appending.
                 # Create as necessary.
                 hf = h5py.File(output_root + '.h5', 'r+')
@@ -4177,8 +4177,16 @@ def calc_events(hdf5_file, output_root2,
 
     # Get the l and b from the HDF5 file.
     hf = h5py.File(hdf5_file, 'r')
-    l_array = np.array(hf['long_bin_edges'])
-    b_array = np.array(hf['lat_bin_edges'])
+    try:
+        l_array = np.array(hf['long_bin_edges'])
+        b_array = np.array(hf['lat_bin_edges'])
+        # Set up inputs to be able to be read by pool.map
+        nll = len(l_array[:]) - 2
+        nbb = len(b_array[:]) - 2
+    except:
+        n_bins = len(np.array(hf['lat_bin_centers']))
+        nll = int(np.round(np.sqrt(n_bins))) - 1
+        nbb = nll
     hf.close()
 
     # Converts radius_cut from arcseconds into milliarcseconds
@@ -4186,10 +4194,6 @@ def calc_events(hdf5_file, output_root2,
 
     # Set up the multiprocessing
     pool = Pool(n_proc)
-
-    # Set up inputs to be able to be read by pool.map
-    nll = len(l_array[:]) - 2
-    nbb = len(b_array[:]) - 2
 
     llbb = itertools.product(range(nll), range(nbb))
 
@@ -5502,7 +5506,8 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
         # so the memory isn't overwhelmed
         loop_inputs = [(ii, np.hstack((hf_comp[ii],)), event_tab_L, event_tab_S) 
                                  for ii in np.hstack((hf_comp)) if ii not 
-                                 in ['galaxyModelFile', 'lat_bin_edges', 'long_bin_edges']]
+                                 in ['galaxyModelFile', 'lat_bin_edges', 'long_bin_edges',
+                                     'lat_bin_centers', 'long_bin_centers']]
         
         if multi_proc:
             pool = Pool(n_proc)
@@ -5777,7 +5782,7 @@ def calc_blend_and_centroid(filter_name, red_law, blend_tab, photometric_system=
     red_law is Damineli16, Schlegel99, etc.
     """
 
-    if (photometric_system + '_' + filter_name + '_app_N') not in blend_tab:
+    if (photometric_system + '_' + filter_name + '_app_N') not in blend_tab.columns:
         f_i = filt_dict[photometric_system + '_' + filter_name][red_law]
     
         # Calculate apparent magnitudes
