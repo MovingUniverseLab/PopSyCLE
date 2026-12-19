@@ -103,12 +103,14 @@ def combine_rbe_popsycle_tables(base_dir, filter_str, red_law, modifier_str = ''
     
     """
     fields = os.listdir(base_dir)
+    fields = [f for f in fields if os.path.isdir(os.path.join(base_dir, f))]
     
     event_tables = []
     companion_tables = []
     multi_peak_tables = []
     lc_tables = []
     for field in fields:
+        print('working on', field)
         try:
             base_dir_field = base_dir + '{}/{}'.format(field, field) + modifier_str
             events = Table.read(base_dir_field + '_refined_events_' + filter_str + '_' + red_law + '_rb.fits')

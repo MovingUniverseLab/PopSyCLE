@@ -180,7 +180,7 @@ def count_stars_all_per_bin(h5_file):
             n_stars.append(hf[k].shape[0])
     return n_stars
 
-def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False):
+def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system_mass=False):
     """
     Draw microlensing events for random lens, source pairs from a 
     PopSyCLE singles-only catalog. 
@@ -194,6 +194,10 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False):
         Maxinum number of stars per bin to use for the 
         calculation. Prevents excessive memory/computation use.
         Default is 3e3.
+
+    use_system_mass : bool
+        Can choose to use system mass instead of primary mass for binaries
+        to calc parameters.
 
     Returns
     -------
@@ -227,7 +231,10 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False):
                 dists = patch['rad']
                 mul = patch['mu_lcosb']
                 mub = patch['mu_b']
-                masses = patch['mass']
+                if use_system_mass == True:
+                    masses = patch['systemMass']
+                else:
+                    masses = patch['mass']
                 rem_id_catalog = patch['rem_id']
                 idx = np.arange(len(masses))
                 del patch
@@ -260,7 +267,7 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False):
     else:
         return np.concatenate(rem_ids), np.concatenate(thetaEs), np.concatenate(piEs), np.concatenate(tEs), np.concatenate(weights), np.concatenate(dls)
 
-def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21
+def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21,
                           max_stars_per_bin=1e4, tE_range=(0,np.inf),
                           ext_law='Damineli16'):
     """

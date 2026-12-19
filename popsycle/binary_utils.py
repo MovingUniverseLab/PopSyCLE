@@ -6,7 +6,7 @@ import h5py
 import pandas as pd
 import os
 from popsycle import synthetic
-
+import pdb
 
 def add_magnitudes(mags):
     """
@@ -72,7 +72,7 @@ def subtract_magnitudes(m1, m2):
     else:
         m_diff[diff_criteria] = np.nan
     
-    if np.any(f1 - f2 < 0):
+    if np.any((f1 - f2) < -1e-12):
         warnings.warn("Warning: first magnitude dimmer than second magnitude. Result will be nan.")
     
     return m_diff
