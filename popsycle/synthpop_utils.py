@@ -11,8 +11,7 @@ import pdb
 
 
 def rotate_deltas_to_lb(l_center : float, b_center : float,
-            delta_l: np.ndarray, delta_b: np.ndarray) \
-        -> Tuple[np.ndarray, np.ndarray]:
+            delta_l: np.ndarray, delta_b: np.ndarray):
     """
     Rotates coordinate system such that 0, 0 lands on l_center and b_center
 
