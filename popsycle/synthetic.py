@@ -5308,6 +5308,9 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
                          n_proc=n_proc, multi_proc=multi_proc, theta_frac=theta_frac,
                          source_mag_lim=source_mag_lim, f_blend_lim=f_blend_lim)
 
+    # Keep the requested law for absolute magnitudes, even when SynthPop
+    # output filenames omit it. _calc_observables skips it for apparent magnitudes.
+    observable_red_law = red_law
     if galactic_model_code == "synthpop":
         print("Warning: red_law is not used in SynthPop if apparent mags are provided.")
         red_law = ""
@@ -5451,7 +5454,7 @@ def refine_events(input_root, red_law="Damineli16", filter_dict = None, filter_n
         # Add stuff to event_tab... shouldn't have any direct outputs
         for system in filter_dict:
             for filters in filter_dict[system]:
-                _calc_observables(filters, red_law, event_tab, blend_tab, system)
+                _calc_observables(filters, observable_red_law, event_tab, blend_tab, system)
                 print(event_tab)
                 
         # Cut on blending and source magnitude, if relevant
@@ -7214,7 +7217,7 @@ def make_label_file(h5file_name, overwrite=False):
     
     dset_num = (len(l_array)-1)*(len(b_array)-1)
     
-    data_dict = {'file_name': np.chararray(dset_num,itemsize=20), 'long_start': np.empty(dset_num), 'long_end': np.empty(dset_num),
+    data_dict = {'file_name': np.empty(dset_num, dtype='S20'), 'long_start': np.empty(dset_num), 'long_end': np.empty(dset_num),
                  'lat_start': np.empty(dset_num), 'lat_end': np.empty(dset_num), 'objects': np.empty(dset_num, dtype = int),
                  'N_stars': np.empty(dset_num, dtype = int), 'N_WD': np.empty(dset_num, dtype = int),
                  'N_NS': np.empty(dset_num, dtype = int), 'N_BH': np.empty(dset_num, dtype = int)}

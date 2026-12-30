@@ -66,3 +66,17 @@ def test_h5_output(extra_col= True):
   
 
     return
+
+
+def test_make_label_file(tmp_path):
+    root = str(tmp_path / 'catalog')
+    with h5py.File(root + '.h5', 'w') as hf:
+        hf['long_bin_edges'] = [0, 1, 2]
+        hf['lat_bin_edges'] = [0, 1]
+        hf['l0b0'] = np.array([(0,), (103,)], dtype=[('rem_id', 'i4')])
+        hf['l1b0'] = np.empty(0, dtype=[('rem_id', 'i4')])
+
+    synthetic.make_label_file(root)
+    labels = Table.read(root + '_label.fits')
+    assert list(labels['file_name']) == ['l0b0', 'l1b0']
+    assert list(labels['N_BH']) == [1, 0]
