@@ -6058,7 +6058,7 @@ def make_label_file(h5file_name, overwrite=False):
     
     dset_num = (len(l_array)-1)*(len(b_array)-1)
     
-    data_dict = {'file_name': np.chararray(dset_num,itemsize=20), 'long_start': np.empty(dset_num), 'long_end': np.empty(dset_num),
+    data_dict = {'file_name': np.empty(dset_num, dtype='S20'), 'long_start': np.empty(dset_num), 'long_end': np.empty(dset_num),
                  'lat_start': np.empty(dset_num), 'lat_end': np.empty(dset_num), 'objects': np.empty(dset_num, dtype = int),
                  'N_stars': np.empty(dset_num, dtype = int), 'N_WD': np.empty(dset_num, dtype = int),
                  'N_NS': np.empty(dset_num, dtype = int), 'N_BH': np.empty(dset_num, dtype = int)}
