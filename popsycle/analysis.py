@@ -283,7 +283,7 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system
                 if add_fblend:
                     mags = _get_app_mag(patch, filt, red_law)
                     # Dark objects (e.g. remnants) have no magnitude, so no flux.
-                    fluxes = np.nan_to_num(10**(-0.4*mags), nan=0.0)
+                    fluxes = np.nan_to_num(10**(-0.4*mags), nan=0.0, posinf=0.0, neginf=0.0)
                 idx = np.arange(len(masses))
                 del patch
 
@@ -310,9 +310,12 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system
                 weights.append(thetamu)
                 dls.append(dists[use_lens])
                 if add_fblend:
-                    with np.errstate(invalid='ignore'):
-                        f_blends.append(fluxes[use_srcs] /
-                                        (fluxes[use_srcs] + fluxes[use_lens]))
+                    flux_s = fluxes[use_srcs]
+                    flux_l = fluxes[use_lens]
+                    denom = flux_s + flux_l
+                    f_blends.append(np.divide(flux_s, denom,
+                                              out=np.full_like(flux_s, np.nan),
+                                              where=denom > 0))
     print(f'Drew {len(np.concatenate(thetaEs))} events total')
     output = [np.concatenate(rem_ids), np.concatenate(thetaEs), np.concatenate(piEs),
               np.concatenate(tEs), np.concatenate(weights)]
