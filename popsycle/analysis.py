@@ -12,7 +12,25 @@ from itertools import zip_longest
 
 filt_dict = phot_utils.make_filt_dict()
 
-def get_star_system_pos_mag(hdf5_file, filt='ubv_I', ext_law='Damineli16', recalc=True):
+def _get_app_mag(star_dat, filt, red_law):
+    """
+    Helper function to get apparent magnitudes out of a star catalog,
+    which may be a structured array or a pandas dataframe. SynthPop
+    catalogs already store apparent magnitudes in <filt>_app columns,
+    so no conversion is needed for those.
+    """
+    if isinstance(star_dat, pd.DataFrame):
+        columns = star_dat.columns
+    else:
+        columns = star_dat.dtype.names
+    if filt + '_app' in columns:
+        return np.array(star_dat[filt + '_app'])
+    return synthetic.calc_app_mag(np.array(star_dat['rad']),
+                                  np.array(star_dat[filt]),
+                                  np.array(star_dat['exbv']),
+                                  filt_dict[filt][red_law])
+
+def get_star_system_pos_mag(hdf5_file, filt='ubv_I', red_law='Damineli16', recalc=True):
     """
     Return a table with lists of star systems and their RA, Dec, z position,
     and system apparent magnitude. This is useful for making stellar density maps,
@@ -27,8 +45,10 @@ def get_star_system_pos_mag(hdf5_file, filt='ubv_I', ext_law='Damineli16', recal
     filt : str
         filter to use to calculate the apparent magnitude
         
-    ext_law : str
-        extinction law for calculating apparent magnitudes
+    red_law : str
+        reddening law for calculating apparent magnitudes. Ignored if the
+        catalog already has apparent magnitudes (<filt>_app columns),
+        as SynthPop catalogs do.
 
     Returns
     -------
@@ -83,10 +103,7 @@ def get_star_system_pos_mag(hdf5_file, filt='ubv_I', ext_law='Damineli16', recal
                           inplace=True)
 
             # Make flux column.
-            patch_df['m_' + filt + '_app'] = synthetic.calc_app_mag(patch_df['rad'],
-                                                                    patch_df[filt],
-                                                                    patch_df['exbv'],
-                                                                    synthetic.filt_dict[filt][ext_law])
+            patch_df['m_' + filt + '_app'] = _get_app_mag(patch_df, filt, red_law)
 
             # More memory management. Drop absolute mag columns
             patch_df.drop(patch_df.filter(regex='^ubv').columns, axis=1, inplace=True)
@@ -105,7 +122,7 @@ def get_star_system_pos_mag(hdf5_file, filt='ubv_I', ext_law='Damineli16', recal
 
     return df_final
 
-def count_stars_hdf5(hdf5_file, filt='ubv_I', mag_threshold=21, ext_law='Damineli16'):
+def count_stars_hdf5(hdf5_file, filt='ubv_I', mag_threshold=21, red_law='Damineli16'):
     """
     Finds the number of stars in the field brighter than a certain mag.
     Assumes binary/multiple stars are blended.
@@ -122,15 +139,17 @@ def count_stars_hdf5(hdf5_file, filt='ubv_I', mag_threshold=21, ext_law='Daminel
     mag_threshold: float
         Magnitude below which we count the number of stars.
         
-    ext_law : str
-        extinction law for calculating apparent magnitudes
+    red_law : str
+        reddening law for calculating apparent magnitudes. Ignored if the
+        catalog already has apparent magnitudes (<filt>_app columns),
+        as SynthPop catalogs do.
 
     Returns
     -------
     stars_above_threshold : float
         Number of stars brighter than mag threshold (1e-6).
     """
-    df_all_stars = get_star_system_pos_mag(hdf5_file, filt=filt, ext_law=ext_law)
+    df_all_stars = get_star_system_pos_mag(hdf5_file, filt=filt, red_law=red_law)
 
     # Get good stars above our magnitude threshold.
     gdx = np.where(df_all_stars['m_' + filt + '_app'] < mag_threshold)[0]
@@ -180,7 +199,8 @@ def count_stars_all_per_bin(h5_file):
             n_stars.append(hf[k].shape[0])
     return n_stars
 
-def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system_mass=False):
+def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system_mass=False,
+                        add_fblend=False, filt='ubv_I', red_law='Damineli16'):
     """
     Draw microlensing events for random lens, source pairs from a 
     PopSyCLE singles-only catalog. 
@@ -195,9 +215,28 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system
         calculation. Prevents excessive memory/computation use.
         Default is 3e3.
 
+    add_dl : bool
+        Also return the lens distances.
+
     use_system_mass : bool
         Can choose to use system mass instead of primary mass for binaries
         to calc parameters.
+
+    add_fblend : bool
+        Also return the source flux fraction f_blend = F_source /
+        (F_source + F_lens). Note that this only accounts for blending
+        with the lens itself, not with any neighboring stars, so it should
+        only be used in sparse fields where neighbor blending is negligible.
+
+    filt : str
+        Filter used to get the apparent magnitudes for f_blend.
+        Only used if add_fblend is True.
+
+    red_law : str
+        Reddening law (i.e. Damineli16), used to convert absolute to
+        apparent magnitudes. Ignored if the catalog already has apparent
+        magnitudes (<filt>_app columns), as SynthPop catalogs do.
+        Only used if add_fblend is True.
 
     Returns
     -------
@@ -211,6 +250,10 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system
         array of timescales for events (days)
     weights : np.array
         array of relative weights for events (mu_rel * thetaE)
+    dls : np.array
+        array of lens distances (pc), only if add_dl is True
+    f_blends : np.array
+        array of source flux fractions (unitless), only if add_fblend is True
     """
     hf = h5py.File(h5_file, 'r')
     rem_ids = []
@@ -219,6 +262,7 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system
     tEs = []
     weights = []
     dls = []
+    f_blends = []
     stars_per_bin = count_stars_all_per_bin(h5_file)
     scale_stars_used = np.maximum(1,int(np.floor(np.max(stars_per_bin)/max_stars_per_bin)))
     for k in list(hf.keys()):
@@ -236,6 +280,10 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system
                 else:
                     masses = patch['mass']
                 rem_id_catalog = patch['rem_id']
+                if add_fblend:
+                    mags = _get_app_mag(patch, filt, red_law)
+                    # Dark objects (e.g. remnants) have no magnitude, so no flux.
+                    fluxes = np.nan_to_num(10**(-0.4*mags), nan=0.0)
                 idx = np.arange(len(masses))
                 del patch
 
@@ -261,15 +309,22 @@ def events_for_popclass(h5_file, max_stars_per_bin=3e3, add_dl=False, use_system
                 tEs.append(t_e)
                 weights.append(thetamu)
                 dls.append(dists[use_lens])
+                if add_fblend:
+                    with np.errstate(invalid='ignore'):
+                        f_blends.append(fluxes[use_srcs] /
+                                        (fluxes[use_srcs] + fluxes[use_lens]))
     print(f'Drew {len(np.concatenate(thetaEs))} events total')
-    if not add_dl:
-        return np.concatenate(rem_ids), np.concatenate(thetaEs), np.concatenate(piEs), np.concatenate(tEs), np.concatenate(weights)
-    else:
-        return np.concatenate(rem_ids), np.concatenate(thetaEs), np.concatenate(piEs), np.concatenate(tEs), np.concatenate(weights), np.concatenate(dls)
+    output = [np.concatenate(rem_ids), np.concatenate(thetaEs), np.concatenate(piEs),
+              np.concatenate(tEs), np.concatenate(weights)]
+    if add_dl:
+        output.append(np.concatenate(dls))
+    if add_fblend:
+        output.append(np.concatenate(f_blends))
+    return tuple(output)
 
 def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21,
                           max_stars_per_bin=1e4, tE_range=(0,np.inf),
-                          ext_law='Damineli16'):
+                          red_law='Damineli16', use_system_mass=False):
     """
     Statistically estimate event rates from a
     PopSyCLE singles-only catalog.
@@ -297,8 +352,14 @@ def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21,
         minimum and maximum tE in days for events to include
         in the rate estimation
         
-    ext_law : str
-        extinction law for calculating apparent magnitudes
+    red_law : str
+        reddening law for calculating apparent magnitudes. Ignored if the
+        catalog already has apparent magnitudes (<filt>_app columns),
+        as SynthPop catalogs do.
+
+    use_system_mass : bool
+        Can choose to use system mass instead of primary mass for binaries
+        to calc parameters.
 
     Returns
     -------
@@ -326,7 +387,7 @@ def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21,
     stars_per_bin = count_stars_all_per_bin(h5_file)
     n_stars_all = np.sum(stars_per_bin)
     n_sources_all = count_stars_hdf5(h5_file, filt=filt,
-            mag_threshold=mag_threshold, ext_law=ext_law)
+            mag_threshold=mag_threshold, red_law=red_law)
     
     # Set up sums
     n_events = 0
@@ -348,12 +409,14 @@ def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21,
                 dists = patch['rad']
                 mul = patch['mu_lcosb']
                 mub = patch['mu_b']
-                masses = patch['mass']
-                mags = synthetic.calc_app_mag(dists, patch[filt],
-                            patch['exbv'], filt_dict[filt][ext_law])
+                if use_system_mass == True:
+                    masses = patch['systemMass']
+                else:
+                    masses = patch['mass']
+                mags = _get_app_mag(patch, filt, red_law)
                 rem_id_catalog = patch['rem_id']
                 idx = np.arange(len(masses))
-                idx_s = np.where(mags<mag_theshold)[0]
+                idx_s = np.where(mags<mag_threshold)[0]
                 del patch
 
                 # Set up source and lens indices for valid pairs
@@ -364,6 +427,7 @@ def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21,
                 use_lens = lens_idxs[dist_comp]
 
                 # Microlensing math
+                pi_rel = (1/dists[use_lens] - 1/dists[use_srcs])
                 c, G, mSun, pctom = 299792458, 6.6743e-11, 1.98840987e+30, 3.08567758e+16
                 theta_e = np.sqrt(4*G*mSun*masses[use_lens]*pi_rel/(1000*pctom*c**2)) #rad
                 mu_rel = np.sqrt((mul[use_lens]-mul[use_srcs])**2 + (mub[use_lens]-mub[use_srcs])**2) * (1./1000.) * (1./365.25) * (1.0/60.0/60.0) * np.pi/180.0 # rad/day
@@ -372,18 +436,19 @@ def statistical_eventrate(h5_file, solid_angle, filt='ubv_I', mag_threshold=21,
                 n_events += len(use_lens)
                 n_stars_used += len(idx)
                 n_sources_used += len(idx_s)
-                thetaE_murel_sum += np.sum(theta_e*murel)
+                thetaE_murel_sum += np.sum(theta_e*mu_rel)
                 thetaE2_sum += np.sum(theta_e**2)
                 
     print(f'Drew {n_events} events total')
-    area_eff_lens = solid_angle * n_stars_used/n_stars_all
-    area_eff_source = solid_angle * n_sources_used/n_sources_all
+    area_eff_lens = solid_angle * n_stars_used/n_stars_all # sq deg
+    area_eff_source = solid_angle * n_sources_used/n_sources_all # sq deg
+    # theta_E and mu_rel are in radians, so the lens area has to be too
+    area_eff_lens_sr = area_eff_lens * (np.pi/180)**2
     # Optical depth
-    tau = np.pi*thetaE2_sum / (n_sources_used * area_eff_lens)
+    tau = np.pi*thetaE2_sum / (n_sources_used * area_eff_lens_sr)
     # Event rates
-    gamma_area = 2*thetaE_murel_sum / area_eff_lens / (area_eff_source /
-                    (np.pi/180)**2) * 365.25
-    gamma_star = 2*thetaE_murel_sum / area_eff_lens / n_sources_used * 365.25
+    gamma_area = 2*thetaE_murel_sum / area_eff_lens_sr / area_eff_source * 365.25
+    gamma_star = 2*thetaE_murel_sum / area_eff_lens_sr / n_sources_used * 365.25
     # Average timescale
     avg_tE = thetaE2_sum / thetaE_murel_sum
     
@@ -411,7 +476,7 @@ def _calc_blend_clusters(points, radius, star_idxs):
     return clusters, np.array(prim_idxs)
 
 def _calc_blends_bin(star_dat, blend_rad, filters,
-                primary_filter=None, ext_law='Damineli16'):
+                primary_filter=None, red_law='Damineli16'):
     """
     Helper function for calc_blends to process 1 bin
     """
@@ -421,9 +486,7 @@ def _calc_blends_bin(star_dat, blend_rad, filters,
             " to sort stars and flux-weight additional parameters.")
         primary_filter = filters[0]
     for filt in filters:
-        star_dat.loc[:,filt] = synthetic.calc_app_mag(star_dat['rad'].to_numpy(),
-                star_dat[filt].to_numpy(), star_dat['exbv'].to_numpy(),
-                filt_dict[filt][ext_law])
+        star_dat.loc[:,filt] = _get_app_mag(star_dat, filt, red_law)
     star_dat = star_dat[~np.isnan(star_dat[primary_filter])].copy()
     star_dat.sort_values(by=primary_filter, inplace=True)
     star_dat.reset_index(drop=True,inplace=True)
@@ -467,7 +530,7 @@ def _calc_blends_bin(star_dat, blend_rad, filters,
     return out
 
 def calc_blends(hdf5_file, blend_rad, filters,
-                primary_filter=None, ext_law='Damineli16',
+                primary_filter=None, red_law='Damineli16',
                 recalc=False, combine_bins=False):
     """
     Artificially blend the catalog based on a given radius &
@@ -487,8 +550,10 @@ def calc_blends(hdf5_file, blend_rad, filters,
     primary_filter : str = None
         filter to use for astrometric parameter flux-weighting.
         if None, use the first filter in the list.
-    ext_law : str = 'Damineli16'
-        extinction law
+    red_law : str = 'Damineli16'
+        reddening law for calculating apparent magnitudes. Ignored if the
+        catalog already has apparent magnitudes (<filt>_app columns),
+        as SynthPop catalogs do.
     recalc : boolean = False
         if True, recalculate and replace existing file
     combine_bins : boolean = False
@@ -508,7 +573,7 @@ def calc_blends(hdf5_file, blend_rad, filters,
             print(dset_name)
             blend_bin = _calc_blends_bin(pd.DataFrame(hf[dset_name][:]),
                 blend_rad, filters,
-                primary_filter=primary_filter, ext_law=ext_law)
+                primary_filter=primary_filter, red_law=red_law)
             compound_dtype = synthetic._generate_compound_dtype(blend_bin)
             save_data = np.empty(len(blend_bin['plx']), dtype=compound_dtype)
             for colname in blend_bin:
