@@ -103,12 +103,14 @@ def combine_rbe_popsycle_tables(base_dir, filter_str, red_law, modifier_str = ''
     
     """
     fields = os.listdir(base_dir)
+    fields = [f for f in fields if os.path.isdir(os.path.join(base_dir, f))]
     
     event_tables = []
     companion_tables = []
     multi_peak_tables = []
     lc_tables = []
     for field in fields:
+        print('working on', field)
         try:
             base_dir_field = base_dir + '{}/{}'.format(field, field) + modifier_str
             events = Table.read(base_dir_field + '_refined_events_' + filter_str + '_' + red_law + '_rb.fits')
@@ -253,17 +255,21 @@ def cut_Mruns(t_prim, t_comp_rb, t_comp_rb_mp, min_mag, delta_m_cut, u0_cut, pho
     elif S_LSN == 'LSN':
         mag_cut = t_prim['{}_{}_app_LSN'.format(photometric_system, filter_name)] <= min_mag
     
-    u0_cut = np.abs(t_prim['u0']) < u0_cut
+    if u0_cut is not None:
+        u0_cut = np.abs(t_prim['u0']) < u0_cut
+    else:
+        u0_cut = np.ones(len(t_prim), dtype=bool)
     
     binary_filt = (t_prim['isMultiple_L'] == 1) | (t_prim['isMultiple_S'] == 1)
     single_filt = (t_prim['isMultiple_L'] == 0) & (t_prim['isMultiple_S'] == 0)
     assert(len(t_prim) == (sum(binary_filt) + sum(single_filt)))
 
     if delta_m_cut is not None:
-        delta_m_cut = ((t_prim['bin_delta_m'] > 0.1) & binary_filt) | ((t_prim['delta_m_{}'.format(filter_name)] > 0.1) & single_filt)
-        total_cut = mag_cut & u0_cut & delta_m_cut
+        delta_m_cut = ((t_prim['bin_delta_m'] > delta_m_cut) & binary_filt) | \
+                      ((t_prim['delta_m_{}'.format(filter_name)] > delta_m_cut) & single_filt)
     else:
-        total_cut = mag_cut & u0_cut
+        delta_m_cut = np.ones(len(t_prim), dtype=bool)
+    total_cut = mag_cut & u0_cut & delta_m_cut
 
     t_both_mcut = t_prim[total_cut]
     binary_filt_cut = (t_both_mcut['isMultiple_L'] == 1) | (t_both_mcut['isMultiple_S'] == 1)
